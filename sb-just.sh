@@ -37,6 +37,27 @@ ask() { # ask 提示 默认值 变量名
   printf -v "$var" '%s' "${input:-$def}"
 }
 
+# mktemp 生成的文件是 root:600，直接 mv 覆盖 config.json 会让 sing-box
+# 服务用户读不了配置。每次替换配置后必须恢复属主和权限。
+fix_config_perms() {
+  chown "$SB_USER:$SB_USER" "$SB_DIR/config.json"
+  chmod 600 "$SB_DIR/config.json"
+}
+
+# 先校验候选配置，通过了才替换正式配置；校验失败保留旧配置不动
+commit_config() { # commit_config 候选配置文件
+  local candidate="$1"
+  if ! "$SB_BIN" check -c "$candidate"; then
+    red "新配置校验失败，已保留旧配置，未做任何改动"
+    rm -f "$candidate"
+    return 1
+  fi
+  mv "$candidate" "$SB_DIR/config.json"
+  fix_config_perms
+}
+
+valid_port() { [[ "$1" =~ ^[0-9]+$ ]] && (( 10#$1 >= 1 && 10#$1 <= 65535 )); }
+
 install_deps() {
   apt-get update -qq
   apt-get install -y -qq curl tar openssl jq iptables xxd >/dev/null
@@ -107,7 +128,7 @@ add_warp_unlock() {
         ],
         "outbound": "warp-out"
       }]' "$SB_DIR/config.json" > "$tmp"
-  mv "$tmp" "$SB_DIR/config.json"
+  commit_config "$tmp"
   green "WARP 解锁分流已开启（Netflix/Disney+/Hulu/Max/Prime/Spotify/OpenAI 走 WARP，其余直连）"
 }
 
@@ -249,7 +270,10 @@ ReadWritePaths=$SB_DIR
 WantedBy=multi-user.target
 EOF
   systemctl daemon-reload
-  systemctl enable --now sing-box
+  systemctl enable sing-box >/dev/null
+  # 用 restart 而不是 enable --now：重复安装时服务已在运行，
+  # --now 不会重启，旧进程会继续用旧配置/旧凭据
+  systemctl restart sing-box
   sleep 2
   systemctl is-active --quiet sing-box && green "sing-box 已启动" || { red "启动失败，看日志: journalctl -u sing-box -n 50"; exit 1; }
 }
@@ -306,10 +330,12 @@ do_change_config() {
   case "$choice" in
     1)
       local new_sni; ask "新 SNI" "$SNI" new_sni
+      [[ "$new_sni" =~ ^[A-Za-z0-9.-]+$ ]] || { red "SNI 格式不对，未做改动"; rm -f "$tmp"; return 1; }
       jq --arg sni "$new_sni" '
         (.inbounds[] | select(.tag=="reality-in") | .tls.server_name) = $sni
         | (.inbounds[] | select(.tag=="reality-in") | .tls.reality.handshake.server) = $sni
-      ' "$SB_DIR/config.json" > "$tmp" && mv "$tmp" "$SB_DIR/config.json"
+      ' "$SB_DIR/config.json" > "$tmp"
+      commit_config "$tmp"
       sed -i "s/^SNI=.*/SNI=$new_sni/" "$SB_DIR/state.env"
       ;;
     2)
@@ -319,21 +345,23 @@ do_change_config() {
       jq --arg u "$new_uuid" --arg p "$new_pass" '
         (.inbounds[] | select(.tag=="reality-in") | .users[0].uuid) = $u
         | (.inbounds[] | select(.tag=="hy2-in") | .users[0].password) = $p
-      ' "$SB_DIR/config.json" > "$tmp" && mv "$tmp" "$SB_DIR/config.json"
+      ' "$SB_DIR/config.json" > "$tmp"
+      commit_config "$tmp"
       sed -i "s/^UUID=.*/UUID=$new_uuid/; s/^HY2_PASS=.*/HY2_PASS=$new_pass/" "$SB_DIR/state.env"
       ;;
     3)
       if jq -e '.endpoints[]? | select(.tag=="warp-out")' "$SB_DIR/config.json" >/dev/null; then
-        jq 'del(.endpoints) | del(.route.rules)' "$SB_DIR/config.json" > "$tmp" \
-          && mv "$tmp" "$SB_DIR/config.json"
+        jq 'del(.endpoints) | del(.route.rules)' "$SB_DIR/config.json" > "$tmp"
+        commit_config "$tmp"
         green "WARP 解锁分流已关闭"
       else
+        rm -f "$tmp"
         add_warp_unlock
       fi
       ;;
-    *) return ;;
+    *) rm -f "$tmp"; return ;;
   esac
-  chmod 600 "$SB_DIR/config.json" "$SB_DIR/state.env"
+  chmod 600 "$SB_DIR/state.env"
   write_links
   restart_and_show
   green "新节点链接："; cat "$SB_DIR/links.txt"
@@ -347,14 +375,18 @@ do_change_ports() {
   local rp hp
   ask "Reality 端口" "$REALITY_PORT" rp
   ask "Hysteria2 端口(UDP)" "$HY2_PORT" hp
+  if ! valid_port "$rp" || ! valid_port "$hp" || [[ "$rp" == "$hp" ]]; then
+    red "端口必须是 1-65535 的数字且两个不能相同，未做改动"; return 1
+  fi
   local tmp; tmp="$(mktemp)"
   jq --argjson rp "$rp" --argjson hp "$hp" '
     (.inbounds[] | select(.tag=="reality-in") | .listen_port) = $rp
     | (.inbounds[] | select(.tag=="hy2-in") | .listen_port) = $hp
-  ' "$SB_DIR/config.json" > "$tmp" && mv "$tmp" "$SB_DIR/config.json"
+  ' "$SB_DIR/config.json" > "$tmp"
+  commit_config "$tmp"
   sed -i "s/^REALITY_PORT=.*/REALITY_PORT=$rp/; s/^HY2_PORT=.*/HY2_PORT=$hp/" "$SB_DIR/state.env"
   echo "$rp $hp" > "$SB_DIR/ports.txt"
-  chmod 600 "$SB_DIR/config.json" "$SB_DIR/state.env"
+  chmod 600 "$SB_DIR/state.env"
   setup_firewall
   write_links
   restart_and_show
@@ -397,9 +429,18 @@ do_update_core() {
   echo "${digest#sha256:}  $tmp/sb.tar.gz" | sha256sum -c - >/dev/null \
     || { red "SHA256 校验失败，已中止"; rm -rf "$tmp"; return 1; }
   tar xzf "$tmp/sb.tar.gz" -C "$tmp"
+  # 先备份旧内核：新内核若和现有配置不兼容，校验不过就恢复，
+  # 否则磁盘上留着起不来的新内核，下次重启服务直接挂
+  [[ -f "$SB_BIN" ]] && cp -a "$SB_BIN" "$SB_BIN.bak"
   install -m 0755 "$tmp/sing-box-${tag#v}-linux-${ARCH}/sing-box" "$SB_BIN"
   rm -rf "$tmp"
   "$SB_BIN" version | head -1
+  if [[ -f "$SB_DIR/config.json" ]] && ! "$SB_BIN" check -c "$SB_DIR/config.json"; then
+    red "新内核校验现有配置失败，已恢复旧内核，未重启"
+    [[ -f "$SB_BIN.bak" ]] && mv "$SB_BIN.bak" "$SB_BIN"
+    return 1
+  fi
+  rm -f "$SB_BIN.bak"
   restart_and_show
 }
 
@@ -428,6 +469,21 @@ do_status() {
   [[ -f "$SB_DIR/ports.txt" ]] && echo "端口(Reality/Hy2): $(cat "$SB_DIR/ports.txt")"
 }
 
+# 菜单动作放子 shell 里跑：动作内部 set -e 该中止就中止，
+# 但失败只回到菜单，不会把整个脚本带退出（比如未安装时选了 3）
+run_menu_action() {
+  # 注意不能写成 ( "$@" ) || ...：那样 bash 会在子 shell 里也关掉 set -e，
+  # 动作中途失败还会继续往下跑。先关父 shell 的 set -e 拿到退出码，
+  # 子 shell 里再显式打开，动作内部该中止就中止。
+  local rc=0
+  set +e
+  ( set -e; "$@" )
+  rc=$?
+  set -e
+  [[ $rc -ne 0 ]] && yellow "操作未完成，已返回菜单"
+  return 0
+}
+
 main_menu() {
   while true; do
     echo
@@ -454,22 +510,22 @@ main_menu() {
     local choice
     read -r -p "请输入数字【0-11】：" choice
     case "$choice" in
-      1) do_install ;;
-      2) do_uninstall ;;
-      3) do_change_config ;;
-      4) do_change_ports ;;
-      5) do_unlock_check ;;
+      1) run_menu_action do_install ;;
+      2) run_menu_action do_uninstall ;;
+      3) run_menu_action do_change_config ;;
+      4) run_menu_action do_change_ports ;;
+      5) run_menu_action do_unlock_check ;;
       6)
         echo "1：重启  2：关闭"
         local sub; read -r -p "请选择【1-2】：" sub
-        if [[ "$sub" == "1" ]]; then restart_and_show
-        elif [[ "$sub" == "2" ]]; then systemctl stop sing-box && green "已关闭"; fi
+        if [[ "$sub" == "1" ]]; then run_menu_action restart_and_show
+        elif [[ "$sub" == "2" ]]; then run_menu_action systemctl stop sing-box; fi
         ;;
-      7) do_update_script ;;
-      8) do_update_core ;;
+      7) run_menu_action do_update_script ;;
+      8) run_menu_action do_update_core ;;
       9) cat "$SB_DIR/links.txt" 2>/dev/null || red "未安装" ;;
-      10) journalctl -u sing-box -n 50 --no-pager ;;
-      11) setup_bbr ;;
+      10) journalctl -u sing-box -n 50 --no-pager || true ;;
+      11) run_menu_action setup_bbr ;;
       0) exit 0 ;;
       *) red "无效选择" ;;
     esac
