@@ -39,7 +39,7 @@ ask() { # ask 提示 默认值 变量名
 
 install_deps() {
   apt-get update -qq
-  apt-get install -y -qq curl tar openssl jq iptables >/dev/null
+  apt-get install -y -qq curl tar openssl jq iptables xxd >/dev/null
 }
 
 download_singbox() {
@@ -64,11 +64,59 @@ setup_user() {
   chmod 700 "$SB_DIR"
 }
 
+# 注册 WARP WireGuard 账号并把流媒体分流合并进 config.json
+# 思路同 sing-box-yg，但注册失败直接报错，不套用写死的共用密钥
+add_warp_unlock() {
+  green "注册 WARP 账号..."
+  local keypair priv pub resp
+  keypair="$(openssl genpkey -algorithm X25519 2>/dev/null | openssl pkey -text -noout)"
+  priv="$(awk '/priv:/{f=1;next} /pub:/{f=0} f' <<<"$keypair" | tr -d '[:space:]:' | xxd -r -p | base64 -w0)"
+  pub="$(awk '/pub:/{f=1} f' <<<"$keypair" | tr -d '[:space:]:' | xxd -r -p | base64 -w0)"
+  resp="$(curl -fsSL --tlsv1.3 --connect-timeout 5 --max-time 10 \
+    -X POST 'https://api.cloudflareclient.com/v0a2158/reg' \
+    -H 'CF-Client-Version: a-7.21-0721' -H 'Content-Type: application/json' \
+    -d "{\"key\":\"$pub\",\"tos\":\"$(date -u +'%Y-%m-%dT%H:%M:%S.000Z')\"}")" \
+    || { red "WARP 注册失败，已中止（可重跑并选不开解锁）"; exit 1; }
+
+  local v4 v6 peer_pub endpoint reserved
+  v4="$(jq -r '.config.interface.addresses.v4' <<<"$resp")"
+  v6="$(jq -r '.config.interface.addresses.v6' <<<"$resp")"
+  peer_pub="$(jq -r '.config.peers[0].public_key' <<<"$resp")"
+  endpoint="$(jq -r '.config.peers[0].endpoint.host' <<<"$resp")"
+  reserved="$(jq -c '[.config.client_id | @base64d | explode[]]' <<<"$resp" 2>/dev/null || echo '[0,0,0]')"
+  [[ "$v4" != "null" && "$peer_pub" != "null" ]] \
+    || { red "WARP 注册返回异常，已中止"; exit 1; }
+
+  local tmp; tmp="$(mktemp)"
+  jq --arg priv "$priv" --arg v4 "$v4/32" --arg v6 "$v6/128" \
+     --arg peer "$peer_pub" --arg ep "$endpoint" --argjson res "$reserved" '
+    .endpoints = [{
+      "type": "wireguard", "tag": "warp-out", "mtu": 1280,
+      "address": [$v4, $v6], "private_key": $priv,
+      "peers": [{
+        "address": $ep, "port": 2408, "public_key": $peer,
+        "allowed_ips": ["0.0.0.0/0", "::/0"], "reserved": $res
+      }]
+    }]
+    | .route.rules = [{
+        "domain_suffix": [
+          "netflix.com","nflxvideo.net","nflximg.net","nflxext.com",
+          "disneyplus.com","disney-plus.net","dssott.com","bamgrid.com",
+          "hulu.com","hbomax.com","max.com","primevideo.com","amazonvideo.com",
+          "spotify.com","openai.com","chatgpt.com"
+        ],
+        "outbound": "warp-out"
+      }]' "$SB_DIR/config.json" > "$tmp"
+  mv "$tmp" "$SB_DIR/config.json"
+  green "WARP 解锁分流已开启（Netflix/Disney+/Hulu/Max/Prime/Spotify/OpenAI 走 WARP，其余直连）"
+}
+
 gen_config() {
-  local reality_port hy2_port sni uuid hy2_pass
+  local reality_port hy2_port sni uuid hy2_pass warp_unlock
   ask "Reality 端口" "443" reality_port
   ask "Hysteria2 端口(UDP)" "$((RANDOM % 20000 + 20000))" hy2_port
   ask "Reality 借用 SNI(选延迟低的大站)" "www.microsoft.com" sni
+  ask "开启 WARP 流媒体解锁分流? (y/n)" "n" warp_unlock
 
   uuid="$("$SB_BIN" generate uuid)"
   hy2_pass="$(openssl rand -base64 18 | tr -d '/+=' | head -c 20)"
@@ -127,6 +175,7 @@ gen_config() {
   "route": { "final": "direct", "auto_detect_interface": true, "default_domain_resolver": "remote" }
 }
 EOF
+  [[ "$warp_unlock" == [yY] ]] && add_warp_unlock
   chown -R "$SB_USER:$SB_USER" "$SB_DIR"
   chmod 600 "$SB_DIR/config.json" "$SB_DIR/hy2.key"
   if ! "$SB_BIN" check -c "$SB_DIR/config.json"; then

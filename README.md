@@ -27,7 +27,7 @@ bash sb-just.sh restart    # 重启
 bash sb-just.sh uninstall  # 卸载
 ```
 
-安装时可改 Reality 端口（默认 443）、Hy2 端口（默认随机）、Reality 借用 SNI（默认 www.microsoft.com，建议实测选延迟低的大站）。
+安装时可改 Reality 端口（默认 443）、Hy2 端口（默认随机）、Reality 借用 SNI（默认 www.microsoft.com，建议实测选延迟低的大站），并可选开启 WARP 流媒体解锁分流（默认关；开启后 Netflix/Disney+/Hulu/Max/Prime Video/Spotify/OpenAI 域名走 WARP 出口，其余直连；WARP 账号由脚本调 Cloudflare 接口现场注册，注册失败直接报错，不套用共用密钥）。
 
 ## 注意
 
