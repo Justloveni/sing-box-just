@@ -19,13 +19,16 @@
 ## 用法（Debian/Ubuntu，root）
 
 ```bash
-bash sb-just.sh            # 交互菜单
-bash sb-just.sh install    # 安装
+bash sb-just.sh            # 原版式数字菜单（1安装 2卸载 3变更配置 4改端口 5解锁情况
+                           #  6关闭/重启 7更新脚本 8更新内核 9节点链接 10日志 11 BBR）
+bash sb-just.sh install    # 直接安装
 bash sb-just.sh status     # 状态
 bash sb-just.sh links      # 查看节点链接
 bash sb-just.sh restart    # 重启
 bash sb-just.sh uninstall  # 卸载
 ```
+
+菜单只保留安全子集：原版的 Telegram 推送、GitLab/本地订阅、Argo、CDN 优选、Acme、WARP-plus 等不做。
 
 安装时可改 Reality 端口（默认 443）、Hy2 端口（默认随机）、Reality 借用 SNI（默认 www.microsoft.com，建议实测选延迟低的大站），并可选开启 WARP 流媒体解锁分流（默认关；开启后 Netflix/Disney+/Hulu/Max/Prime Video/Spotify/OpenAI 域名走 WARP 出口，其余直连；WARP 账号由脚本调 Cloudflare 接口现场注册，注册失败直接报错，不套用共用密钥）。
 

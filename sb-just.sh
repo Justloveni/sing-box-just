@@ -183,19 +183,46 @@ EOF
   fi
   green "配置校验通过"
 
+  cat > "$SB_DIR/state.env" <<EOF
+REALITY_PORT=$reality_port
+HY2_PORT=$hy2_port
+SNI=$sni
+UUID=$uuid
+HY2_PASS=$hy2_pass
+REALITY_PUB=$pub
+SHORT_ID=$short_id
+HY2_PIN=$pin
+EOF
+  chmod 600 "$SB_DIR/state.env"
+  echo "$reality_port $hy2_port" > "$SB_DIR/ports.txt"
+  write_links
+  green "节点链接（保存在 $SB_DIR/links.txt，不要外发）："
+  cat "$SB_DIR/links.txt"
+}
+
+# 按 state.env 重新生成节点链接（改端口/UUID/SNI 后调用）
+write_links() {
+  # shellcheck disable=SC1091
+  source "$SB_DIR/state.env"
   local ip; ip="$(curl -fsSL -4 --max-time 10 https://api.ipify.org || hostname -I | awk '{print $1}')"
   cat > "$SB_DIR/links.txt" <<EOF
 VLESS-Reality:
-vless://$uuid@$ip:$reality_port?encryption=none&flow=xtls-rprx-vision&security=reality&sni=$sni&fp=chrome&pbk=$pub&sid=$short_id&type=tcp#reality-$(hostname)
+vless://$UUID@$ip:$REALITY_PORT?encryption=none&flow=xtls-rprx-vision&security=reality&sni=$SNI&fp=chrome&pbk=$REALITY_PUB&sid=$SHORT_ID&type=tcp#reality-$(hostname)
 
 Hysteria2:
-hysteria2://$hy2_pass@$ip:$hy2_port?insecure=1&alpn=h3&sni=$sni&pinSHA256=$pin#hy2-$(hostname)
+hysteria2://$HY2_PASS@$ip:$HY2_PORT?insecure=1&alpn=h3&sni=$SNI&pinSHA256=$HY2_PIN#hy2-$(hostname)
 EOF
   chmod 600 "$SB_DIR/links.txt"
-  echo "$reality_port $hy2_port" > "$SB_DIR/ports.txt"
+}
 
-  green "节点链接（保存在 $SB_DIR/links.txt，不要外发）："
-  cat "$SB_DIR/links.txt"
+restart_and_show() {
+  if ! "$SB_BIN" check -c "$SB_DIR/config.json"; then
+    red "配置校验失败，未重启（旧进程继续运行）"; return 1
+  fi
+  systemctl restart sing-box
+  sleep 2
+  systemctl is-active --quiet sing-box && green "sing-box 已重启" \
+    || red "启动失败，看日志: journalctl -u sing-box -n 50"
 }
 
 setup_service() {
@@ -258,6 +285,124 @@ EOF
   fi
 }
 
+# ---- 原版式菜单功能（只保留安全子集）----
+
+require_installed() {
+  [[ -f "$SB_DIR/config.json" && -f "$SB_DIR/state.env" ]] \
+    || { red "未安装，请先选择 1 安装"; return 1; }
+}
+
+# 3. 变更配置
+do_change_config() {
+  require_installed || return
+  # shellcheck disable=SC1091
+  source "$SB_DIR/state.env"
+  echo "1：更换 Reality 伪装域名(SNI)"
+  echo "2：更换 UUID 和 Hy2 密码"
+  echo "3：开关 WARP 流媒体解锁分流（开=重新注册 WARP 账号）"
+  echo "0：返回"
+  local choice; read -r -p "请选择【0-3】：" choice
+  local tmp; tmp="$(mktemp)"
+  case "$choice" in
+    1)
+      local new_sni; ask "新 SNI" "$SNI" new_sni
+      jq --arg sni "$new_sni" '
+        (.inbounds[] | select(.tag=="reality-in") | .tls.server_name) = $sni
+        | (.inbounds[] | select(.tag=="reality-in") | .tls.reality.handshake.server) = $sni
+      ' "$SB_DIR/config.json" > "$tmp" && mv "$tmp" "$SB_DIR/config.json"
+      sed -i "s/^SNI=.*/SNI=$new_sni/" "$SB_DIR/state.env"
+      ;;
+    2)
+      local new_uuid new_pass
+      new_uuid="$("$SB_BIN" generate uuid)"
+      new_pass="$(openssl rand -base64 18 | tr -d '/+=' | head -c 20)"
+      jq --arg u "$new_uuid" --arg p "$new_pass" '
+        (.inbounds[] | select(.tag=="reality-in") | .users[0].uuid) = $u
+        | (.inbounds[] | select(.tag=="hy2-in") | .users[0].password) = $p
+      ' "$SB_DIR/config.json" > "$tmp" && mv "$tmp" "$SB_DIR/config.json"
+      sed -i "s/^UUID=.*/UUID=$new_uuid/; s/^HY2_PASS=.*/HY2_PASS=$new_pass/" "$SB_DIR/state.env"
+      ;;
+    3)
+      if jq -e '.endpoints[]? | select(.tag=="warp-out")' "$SB_DIR/config.json" >/dev/null; then
+        jq 'del(.endpoints) | del(.route.rules)' "$SB_DIR/config.json" > "$tmp" \
+          && mv "$tmp" "$SB_DIR/config.json"
+        green "WARP 解锁分流已关闭"
+      else
+        add_warp_unlock
+      fi
+      ;;
+    *) return ;;
+  esac
+  chmod 600 "$SB_DIR/config.json" "$SB_DIR/state.env"
+  write_links
+  restart_and_show
+  green "新节点链接："; cat "$SB_DIR/links.txt"
+}
+
+# 4. 更改端口
+do_change_ports() {
+  require_installed || return
+  # shellcheck disable=SC1091
+  source "$SB_DIR/state.env"
+  local rp hp
+  ask "Reality 端口" "$REALITY_PORT" rp
+  ask "Hysteria2 端口(UDP)" "$HY2_PORT" hp
+  local tmp; tmp="$(mktemp)"
+  jq --argjson rp "$rp" --argjson hp "$hp" '
+    (.inbounds[] | select(.tag=="reality-in") | .listen_port) = $rp
+    | (.inbounds[] | select(.tag=="hy2-in") | .listen_port) = $hp
+  ' "$SB_DIR/config.json" > "$tmp" && mv "$tmp" "$SB_DIR/config.json"
+  sed -i "s/^REALITY_PORT=.*/REALITY_PORT=$rp/; s/^HY2_PORT=.*/HY2_PORT=$hp/" "$SB_DIR/state.env"
+  echo "$rp $hp" > "$SB_DIR/ports.txt"
+  chmod 600 "$SB_DIR/config.json" "$SB_DIR/state.env"
+  setup_firewall
+  write_links
+  restart_and_show
+  green "新节点链接："; cat "$SB_DIR/links.txt"
+}
+
+# 5. 查看解锁情况（本机出口 + WARP 是否开启）
+do_unlock_check() {
+  require_installed || return
+  echo "本机出口 IP: $(curl -fsSL -4 --max-time 10 https://api.ipify.org || echo 未知)"
+  if jq -e '.endpoints[]? | select(.tag=="warp-out")' "$SB_DIR/config.json" >/dev/null; then
+    green "WARP 解锁分流：已开启（流媒体域名走 WARP）"
+  else
+    yellow "WARP 解锁分流：未开启（菜单 3-3 可开启）"
+  fi
+  echo "Netflix 检测（本机直连）: $(curl -s -o /dev/null -w '%{http_code}' --max-time 10 https://www.netflix.com/title/70143836 || echo 超时)（200=可看完整库 404=仅自制/不可用）"
+}
+
+# 7. 更新脚本（从自己的仓库拉最新版覆盖当前文件）
+do_update_script() {
+  local self="${BASH_SOURCE[0]}"
+  [[ -f "$self" ]] || { red "当前是管道运行，无法自更新；请重新下载脚本"; return 1; }
+  curl -fsSL -o "$self.new" \
+    https://raw.githubusercontent.com/Justloveni/sing-box-just/main/sb-just.sh \
+    && bash -n "$self.new" && mv "$self.new" "$self" \
+    && green "脚本已更新，重新运行生效" || red "更新失败，未改动原脚本"
+}
+
+# 8. 更新内核到最新正式版（校验官方 digest）
+do_update_core() {
+  local meta tag digest url tmp
+  meta="$(curl -fsSL https://api.github.com/repos/SagerNet/sing-box/releases/latest)"
+  tag="$(jq -r .tag_name <<<"$meta")"
+  digest="$(jq -r --arg n "sing-box-${tag#v}-linux-${ARCH}.tar.gz" \
+    '.assets[] | select(.name==$n) | .digest' <<<"$meta")"
+  url="https://github.com/SagerNet/sing-box/releases/download/${tag}/sing-box-${tag#v}-linux-${ARCH}.tar.gz"
+  green "最新正式版 $tag，下载中..."
+  tmp="$(mktemp -d)"
+  curl -fsSL --retry 3 -o "$tmp/sb.tar.gz" "$url"
+  echo "${digest#sha256:}  $tmp/sb.tar.gz" | sha256sum -c - >/dev/null \
+    || { red "SHA256 校验失败，已中止"; rm -rf "$tmp"; return 1; }
+  tar xzf "$tmp/sb.tar.gz" -C "$tmp"
+  install -m 0755 "$tmp/sing-box-${tag#v}-linux-${ARCH}/sing-box" "$SB_BIN"
+  rm -rf "$tmp"
+  "$SB_BIN" version | head -1
+  restart_and_show
+}
+
 do_install() {
   install_deps
   download_singbox
@@ -283,20 +428,60 @@ do_status() {
   [[ -f "$SB_DIR/ports.txt" ]] && echo "端口(Reality/Hy2): $(cat "$SB_DIR/ports.txt")"
 }
 
+main_menu() {
+  while true; do
+    echo
+    green "sb-just — sing-box 精简加固版（Reality + Hysteria2）"
+    if [[ -f "$SB_DIR/config.json" ]]; then
+      systemctl is-active --quiet sing-box \
+        && green "状态：运行中  端口(Reality/Hy2): $(cat "$SB_DIR/ports.txt" 2>/dev/null)" \
+        || yellow "状态：未运行"
+    else
+      yellow "状态：未安装"
+    fi
+    echo " 1. 一键安装 Sing-box"
+    echo " 2. 删除卸载 Sing-box"
+    echo " 3. 变更配置 【SNI/UUID密码/WARP解锁开关】"
+    echo " 4. 更改端口"
+    echo " 5. 查看解锁情况"
+    echo " 6. 关闭/重启 Sing-box"
+    echo " 7. 更新 sb-just 脚本"
+    echo " 8. 更新 Sing-box 内核（最新正式版，校验哈希）"
+    echo " 9. 查看节点链接"
+    echo "10. 查看 Sing-box 运行日志"
+    echo "11. 开启 BBR+FQ 加速"
+    echo " 0. 退出脚本"
+    local choice
+    read -r -p "请输入数字【0-11】：" choice
+    case "$choice" in
+      1) do_install ;;
+      2) do_uninstall ;;
+      3) do_change_config ;;
+      4) do_change_ports ;;
+      5) do_unlock_check ;;
+      6)
+        echo "1：重启  2：关闭"
+        local sub; read -r -p "请选择【1-2】：" sub
+        if [[ "$sub" == "1" ]]; then restart_and_show
+        elif [[ "$sub" == "2" ]]; then systemctl stop sing-box && green "已关闭"; fi
+        ;;
+      7) do_update_script ;;
+      8) do_update_core ;;
+      9) cat "$SB_DIR/links.txt" 2>/dev/null || red "未安装" ;;
+      10) journalctl -u sing-box -n 50 --no-pager ;;
+      11) setup_bbr ;;
+      0) exit 0 ;;
+      *) red "无效选择" ;;
+    esac
+  done
+}
+
 case "${1:-menu}" in
   install)   do_install ;;
   uninstall) do_uninstall ;;
   status)    do_status ;;
   links)     cat "$SB_DIR/links.txt" ;;
-  restart)   systemctl restart sing-box && green "已重启" ;;
-  *)
-    echo "sb-just — sing-box 精简加固版"
-    echo "用法: $0 [install|uninstall|status|links|restart]"
-    read -r -p "选择: 1)安装 2)卸载 3)状态 4)看链接 5)重启: " choice
-    case "$choice" in
-      1) do_install ;; 2) do_uninstall ;; 3) do_status ;;
-      4) cat "$SB_DIR/links.txt" ;; 5) systemctl restart sing-box ;;
-      *) red "无效选择" ;;
-    esac
-    ;;
+  restart)   restart_and_show ;;
+  menu)      main_menu ;;
+  *) echo "用法: $0 [install|uninstall|status|links|restart|menu]"; exit 1 ;;
 esac
