@@ -58,9 +58,34 @@ commit_config() { # commit_config 候选配置文件
 
 valid_port() { [[ "$1" =~ ^[0-9]+$ ]] && (( 10#$1 >= 1 && 10#$1 <= 65535 )); }
 
+# SNI 必须是带点的域名（localhost/无点域名 Reality 握手必失败，
+# 带空格/引号还会写坏 JSON 和 state.env）
+valid_sni() {
+  [[ "$1" =~ ^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)+$ ]]
+}
+
+# 改配置/端口/重装前备份，重启失败时恢复，避免把能用的改死
+backup_state() {
+  rm -rf "$SB_DIR/.backup"; mkdir -p "$SB_DIR/.backup"
+  local f
+  for f in config.json state.env ports.txt links.txt hy2.crt hy2.key; do
+    [[ -f "$SB_DIR/$f" ]] && cp -a "$SB_DIR/$f" "$SB_DIR/.backup/$f"
+  done
+}
+restore_state() {
+  [[ -d "$SB_DIR/.backup" ]] || return 1
+  local f
+  for f in config.json state.env ports.txt links.txt hy2.crt hy2.key; do
+    if [[ -f "$SB_DIR/.backup/$f" ]]; then cp -a "$SB_DIR/.backup/$f" "$SB_DIR/$f"
+    else rm -f "$SB_DIR/$f"; fi
+  done
+  chown -R "$SB_USER:$SB_USER" "$SB_DIR" 2>/dev/null || true
+  chmod 600 "$SB_DIR/config.json" "$SB_DIR/state.env" 2>/dev/null || true
+}
+
 install_deps() {
   apt-get update -qq
-  apt-get install -y -qq curl tar openssl jq iptables xxd >/dev/null
+  DEBIAN_FRONTEND=noninteractive apt-get install -y -qq curl tar openssl jq iptables xxd ca-certificates >/dev/null
 }
 
 download_singbox() {
@@ -92,21 +117,26 @@ add_warp_unlock() {
   local keypair priv pub resp
   keypair="$(openssl genpkey -algorithm X25519 2>/dev/null | openssl pkey -text -noout)"
   priv="$(awk '/priv:/{f=1;next} /pub:/{f=0} f' <<<"$keypair" | tr -d '[:space:]:' | xxd -r -p | base64 -w0)"
-  pub="$(awk '/pub:/{f=1} f' <<<"$keypair" | tr -d '[:space:]:' | xxd -r -p | base64 -w0)"
+  pub="$(awk '/pub:/{f=1;next} f' <<<"$keypair" | tr -d '[:space:]:' | xxd -r -p | base64 -w0)"
   resp="$(curl -fsSL --tlsv1.3 --connect-timeout 5 --max-time 10 \
     -X POST 'https://api.cloudflareclient.com/v0a2158/reg' \
     -H 'CF-Client-Version: a-7.21-0721' -H 'Content-Type: application/json' \
     -d "{\"key\":\"$pub\",\"tos\":\"$(date -u +'%Y-%m-%dT%H:%M:%S.000Z')\"}")" \
-    || { red "WARP 注册失败，已中止（可重跑并选不开解锁）"; exit 1; }
+    || { red "WARP 注册失败，未开启解锁（其余配置不受影响）"; return 1; }
 
   local v4 v6 peer_pub endpoint reserved
   v4="$(jq -r '.config.interface.addresses.v4' <<<"$resp")"
   v6="$(jq -r '.config.interface.addresses.v6' <<<"$resp")"
   peer_pub="$(jq -r '.config.peers[0].public_key' <<<"$resp")"
   endpoint="$(jq -r '.config.peers[0].endpoint.host' <<<"$resp")"
-  reserved="$(jq -c '[.config.client_id | @base64d | explode[]]' <<<"$resp" 2>/dev/null || echo '[0,0,0]')"
-  [[ "$v4" != "null" && "$peer_pub" != "null" ]] \
-    || { red "WARP 注册返回异常，已中止"; exit 1; }
+  # client_id 是 3 个原始字节，不能用 jq explode（按 Unicode 码点拆会乱码）
+  reserved="$(jq -r '.config.client_id' <<<"$resp" | base64 -d 2>/dev/null | od -An -tu1 | awk 'NF>=3{printf "[%d,%d,%d]",$1,$2,$3}')"
+  [[ "$reserved" =~ ^\[[0-9]+,[0-9]+,[0-9]+\]$ ]] || reserved='[0,0,0]'
+  # endpoint.host 带端口后缀（engage.cloudflareclient.com:2408），
+  # 原样填进 address 会 DNS 解析失败，必须去掉
+  endpoint="${endpoint%:*}"
+  [[ "$v4" != "null" && "$v6" != "null" && "$peer_pub" != "null" && -n "$endpoint" && "$endpoint" != "null" ]] \
+    || { red "WARP 注册返回异常，未开启解锁"; return 1; }
 
   local tmp; tmp="$(mktemp)"
   jq --arg priv "$priv" --arg v4 "$v4/32" --arg v6 "$v6/128" \
@@ -138,6 +168,13 @@ gen_config() {
   ask "Hysteria2 端口(UDP)" "$((RANDOM % 20000 + 20000))" hy2_port
   ask "Reality 借用 SNI(选延迟低的大站)" "www.microsoft.com" sni
   ask "开启 WARP 流媒体解锁分流? (y/n)" "n" warp_unlock
+  # 输入先校验再动任何文件：输错端口/SNI 不能把已有可用安装覆盖坏
+  if ! valid_port "$reality_port" || ! valid_port "$hy2_port"; then
+    red "端口必须是 1-65535 的数字，未做任何改动"; return 1
+  fi
+  reality_port=$((10#$reality_port)); hy2_port=$((10#$hy2_port))
+  valid_sni "$sni" || { red "SNI 必须是带点的域名（如 www.microsoft.com），未做任何改动"; return 1; }
+  backup_state
 
   uuid="$("$SB_BIN" generate uuid)"
   hy2_pass="$(openssl rand -base64 18 | tr -d '/+=' | head -c 20)"
@@ -156,7 +193,8 @@ gen_config() {
   pin="$(openssl x509 -in "$SB_DIR/hy2.crt" -noout -fingerprint -sha256 \
         | cut -d= -f2 | tr -d ':' | tr 'A-F' 'a-f')"
 
-  cat > "$SB_DIR/config.json" <<EOF
+  local cfg_tmp; cfg_tmp="$(mktemp "$SB_DIR/.config.XXXXXX")"
+  cat > "$cfg_tmp" <<EOF
 {
   "log": { "level": "error", "timestamp": true },
   "dns": {
@@ -196,13 +234,18 @@ gen_config() {
   "route": { "final": "direct", "auto_detect_interface": true, "default_domain_resolver": "remote" }
 }
 EOF
-  [[ "$warp_unlock" == [yY] ]] && add_warp_unlock
-  chown -R "$SB_USER:$SB_USER" "$SB_DIR"
-  chmod 600 "$SB_DIR/config.json" "$SB_DIR/hy2.key"
-  if ! "$SB_BIN" check -c "$SB_DIR/config.json"; then
-    red "配置校验失败，已中止（服务未启动）"; exit 1
+  chown "$SB_USER:$SB_USER" "$cfg_tmp" "$SB_DIR/hy2.crt" "$SB_DIR/hy2.key"
+  chmod 600 "$cfg_tmp" "$SB_DIR/hy2.key"
+  if ! "$SB_BIN" check -c "$cfg_tmp"; then
+    red "配置校验失败，已恢复旧配置（服务未动）"
+    rm -f "$cfg_tmp"; restore_state; return 1
   fi
+  mv "$cfg_tmp" "$SB_DIR/config.json"
+  fix_config_perms
   green "配置校验通过"
+  if [[ "$warp_unlock" == [yY] || "$warp_unlock" == [yY][eE][sS] ]]; then
+    add_warp_unlock || yellow "WARP 未开启，节点本身可正常使用；之后可在菜单 3-3 重试"
+  fi
 
   cat > "$SB_DIR/state.env" <<EOF
 REALITY_PORT=$reality_port
@@ -225,7 +268,11 @@ EOF
 write_links() {
   # shellcheck disable=SC1091
   source "$SB_DIR/state.env"
-  local ip; ip="$(curl -fsSL -4 --max-time 10 https://api.ipify.org || hostname -I | awk '{print $1}')"
+  local ip; ip="$(curl -fsSL -4 --max-time 10 https://api.ipify.org || true)"
+  if [[ ! "$ip" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    ip="$(hostname -I | awk '{print $1}')"
+    yellow "警告：没拿到公网 IP，链接里填的是本机地址 $ip，导入前请手动改成服务器公网 IP"
+  fi
   cat > "$SB_DIR/links.txt" <<EOF
 VLESS-Reality:
 vless://$UUID@$ip:$REALITY_PORT?encryption=none&flow=xtls-rprx-vision&security=reality&sni=$SNI&fp=chrome&pbk=$REALITY_PUB&sid=$SHORT_ID&type=tcp#reality-$(hostname)
@@ -240,10 +287,13 @@ restart_and_show() {
   if ! "$SB_BIN" check -c "$SB_DIR/config.json"; then
     red "配置校验失败，未重启（旧进程继续运行）"; return 1
   fi
-  systemctl restart sing-box
+  systemctl restart sing-box || { red "重启失败，看日志: journalctl -u sing-box -n 50"; return 1; }
   sleep 2
-  systemctl is-active --quiet sing-box && green "sing-box 已重启" \
-    || red "启动失败，看日志: journalctl -u sing-box -n 50"
+  if systemctl is-active --quiet sing-box; then
+    green "sing-box 已重启"
+  else
+    red "启动失败，看日志: journalctl -u sing-box -n 50"; return 1
+  fi
 }
 
 setup_service() {
@@ -265,6 +315,7 @@ ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
 ReadWritePaths=$SB_DIR
+LimitNOFILE=1048576
 
 [Install]
 WantedBy=multi-user.target
@@ -291,19 +342,43 @@ setup_firewall() {
       || iptables -I INPUT -p tcp --dport "$reality_port" -j ACCEPT
     iptables -C INPUT -p udp --dport "$hy2_port" -j ACCEPT 2>/dev/null \
       || iptables -I INPUT -p udp --dport "$hy2_port" -j ACCEPT
-    green "iptables 已放行 $reality_port/tcp、$hy2_port/udp（重启后需自行持久化，如装 iptables-persistent）"
+    if command -v ip6tables >/dev/null; then
+      ip6tables -C INPUT -p tcp --dport "$reality_port" -j ACCEPT 2>/dev/null \
+        || ip6tables -I INPUT -p tcp --dport "$reality_port" -j ACCEPT 2>/dev/null || true
+      ip6tables -C INPUT -p udp --dport "$hy2_port" -j ACCEPT 2>/dev/null \
+        || ip6tables -I INPUT -p udp --dport "$hy2_port" -j ACCEPT 2>/dev/null || true
+    fi
+    # 甲骨文镜像开机从 rules.v4 恢复规则，不保存的话重启后端口被 REJECT
+    if command -v netfilter-persistent >/dev/null; then
+      netfilter-persistent save >/dev/null 2>&1 || true
+      green "iptables 已放行 $reality_port/tcp、$hy2_port/udp 并已持久化（重启不丢）"
+    elif [[ -f /etc/iptables/rules.v4 ]]; then
+      cp -a /etc/iptables/rules.v4 /etc/iptables/rules.v4.bak-sbjust
+      iptables-save > /etc/iptables/rules.v4
+      command -v ip6tables-save >/dev/null && ip6tables-save > /etc/iptables/rules.v6 2>/dev/null || true
+      green "iptables 已放行 $reality_port/tcp、$hy2_port/udp 并已写入 rules.v4（重启不丢）"
+    else
+      green "iptables 已放行 $reality_port/tcp、$hy2_port/udp（未找到持久化机制，重启后可能需重新放行）"
+    fi
   fi
   yellow "提醒：甲骨文云还要在控制台安全组/NSG 里放行同样端口，SSH 只留你自己的 IP 更好。"
 }
 
 setup_bbr() {
+  # 全新系统 bbr 模块未加载时可用列表里没有它，不代表内核不支持，先 modprobe
+  modprobe tcp_bbr 2>/dev/null || true
   if sysctl net.ipv4.tcp_available_congestion_control 2>/dev/null | grep -qw bbr; then
     cat > /etc/sysctl.d/99-sb-just.conf <<'EOF'
 net.core.default_qdisc=fq
 net.ipv4.tcp_congestion_control=bbr
 EOF
+    echo tcp_bbr > /etc/modules-load.d/tcp_bbr.conf 2>/dev/null || true
     sysctl --system >/dev/null 2>&1 || true
-    green "BBR+fq 已开启"
+    if [[ "$(sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null)" == "bbr" ]]; then
+      green "BBR+fq 已开启"
+    else
+      yellow "BBR 配置已写入但未生效，重启后会自动开启"
+    fi
   else
     yellow "当前内核不支持 BBR，跳过"
   fi
@@ -327,10 +402,11 @@ do_change_config() {
   echo "0：返回"
   local choice; read -r -p "请选择【0-3】：" choice
   local tmp; tmp="$(mktemp)"
+  backup_state
   case "$choice" in
     1)
       local new_sni; ask "新 SNI" "$SNI" new_sni
-      [[ "$new_sni" =~ ^[A-Za-z0-9.-]+$ ]] || { red "SNI 格式不对，未做改动"; rm -f "$tmp"; return 1; }
+      valid_sni "$new_sni" || { red "SNI 必须是带点的域名，未做改动"; rm -f "$tmp"; return 1; }
       jq --arg sni "$new_sni" '
         (.inbounds[] | select(.tag=="reality-in") | .tls.server_name) = $sni
         | (.inbounds[] | select(.tag=="reality-in") | .tls.reality.handshake.server) = $sni
@@ -363,7 +439,11 @@ do_change_config() {
   esac
   chmod 600 "$SB_DIR/state.env"
   write_links
-  restart_and_show
+  if ! restart_and_show; then
+    red "新配置启动失败，正在恢复旧配置..."
+    restore_state; restart_and_show || true
+    return 1
+  fi
   green "新节点链接："; cat "$SB_DIR/links.txt"
 }
 
@@ -375,9 +455,20 @@ do_change_ports() {
   local rp hp
   ask "Reality 端口" "$REALITY_PORT" rp
   ask "Hysteria2 端口(UDP)" "$HY2_PORT" hp
-  if ! valid_port "$rp" || ! valid_port "$hp" || [[ "$rp" == "$hp" ]]; then
-    red "端口必须是 1-65535 的数字且两个不能相同，未做改动"; return 1
+  if ! valid_port "$rp" || ! valid_port "$hp"; then
+    red "端口必须是 1-65535 的数字，未做改动"; return 1
   fi
+  rp=$((10#$rp)); hp=$((10#$hp))
+  # check 不测端口占用：改到被占端口（如 22）会把服务改死，先查
+  if command -v ss >/dev/null; then
+    if [[ "$rp" != "$REALITY_PORT" ]] && ss -tln 2>/dev/null | grep -qE "[:.]$rp[[:space:]]"; then
+      red "TCP 端口 $rp 已被占用，未做改动"; return 1
+    fi
+    if [[ "$hp" != "$HY2_PORT" ]] && ss -uln 2>/dev/null | grep -qE "[:.]$hp[[:space:]]"; then
+      red "UDP 端口 $hp 已被占用，未做改动"; return 1
+    fi
+  fi
+  backup_state
   local tmp; tmp="$(mktemp)"
   jq --argjson rp "$rp" --argjson hp "$hp" '
     (.inbounds[] | select(.tag=="reality-in") | .listen_port) = $rp
@@ -389,7 +480,11 @@ do_change_ports() {
   chmod 600 "$SB_DIR/state.env"
   setup_firewall
   write_links
-  restart_and_show
+  if ! restart_and_show; then
+    red "新端口启动失败，正在恢复旧配置..."
+    restore_state; restart_and_show || true
+    return 1
+  fi
   green "新节点链接："; cat "$SB_DIR/links.txt"
 }
 
@@ -440,8 +535,15 @@ do_update_core() {
     [[ -f "$SB_BIN.bak" ]] && mv "$SB_BIN.bak" "$SB_BIN"
     return 1
   fi
+  if [[ -f "$SB_DIR/config.json" ]]; then
+    if ! restart_and_show; then
+      red "新内核启动失败，已恢复旧内核"
+      [[ -f "$SB_BIN.bak" ]] && mv "$SB_BIN.bak" "$SB_BIN"
+      restart_and_show || true
+      return 1
+    fi
+  fi
   rm -f "$SB_BIN.bak"
-  restart_and_show
 }
 
 do_install() {
@@ -459,13 +561,13 @@ do_uninstall() {
   systemctl disable --now sing-box 2>/dev/null || true
   rm -f /etc/systemd/system/sing-box.service "$SB_BIN"
   systemctl daemon-reload
-  read -r -p "删除配置目录 $SB_DIR（含节点凭据）? [y/N] " ans
+  local ans=""; read -r -p "删除配置目录 $SB_DIR（含节点凭据）? [y/N] " ans || true
   [[ "$ans" == [yY] ]] && rm -rf "$SB_DIR"
   green "已卸载（防火墙放行规则未动，需要的话手动删）"
 }
 
 do_status() {
-  systemctl status sing-box --no-pager -l | head -15
+  systemctl status sing-box --no-pager -l | head -15 || true
   [[ -f "$SB_DIR/ports.txt" ]] && echo "端口(Reality/Hy2): $(cat "$SB_DIR/ports.txt")"
 }
 
