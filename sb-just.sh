@@ -78,14 +78,14 @@ gen_config() {
   pub="$(awk '/PublicKey/{print $2}' <<<"$keypair")"
   short_id="$(openssl rand -hex 4)"
 
-  # Hy2 自签证书（客户端用 pinSHA256 固定，不开 insecure）
+  # Hy2 自签证书（客户端 insecure=1 + pinSHA256 固定证书指纹）
   openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
     -keyout "$SB_DIR/hy2.key" -out "$SB_DIR/hy2.crt" -days 3650 -nodes \
     -subj "/CN=$sni" >/dev/null 2>&1
   local pin
-  pin="$(openssl x509 -in "$SB_DIR/hy2.crt" -pubkey -noout \
-        | openssl pkey -pubin -outform der \
-        | openssl dgst -sha256 -binary | openssl enc -base64)"
+  # pinSHA256 是整张证书的 SHA256 指纹（hex），不是公钥的 base64 pin
+  pin="$(openssl x509 -in "$SB_DIR/hy2.crt" -noout -fingerprint -sha256 \
+        | cut -d= -f2 | tr -d ':' | tr 'A-F' 'a-f')"
 
   cat > "$SB_DIR/config.json" <<EOF
 {
@@ -124,12 +124,15 @@ gen_config() {
     }
   ],
   "outbounds": [{ "type": "direct", "tag": "direct" }],
-  "route": { "final": "direct", "auto_detect_interface": true }
+  "route": { "final": "direct", "auto_detect_interface": true, "default_domain_resolver": "remote" }
 }
 EOF
   chown -R "$SB_USER:$SB_USER" "$SB_DIR"
   chmod 600 "$SB_DIR/config.json" "$SB_DIR/hy2.key"
-  "$SB_BIN" check -c "$SB_DIR/config.json" && green "配置校验通过"
+  if ! "$SB_BIN" check -c "$SB_DIR/config.json"; then
+    red "配置校验失败，已中止（服务未启动）"; exit 1
+  fi
+  green "配置校验通过"
 
   local ip; ip="$(curl -fsSL -4 --max-time 10 https://api.ipify.org || hostname -I | awk '{print $1}')"
   cat > "$SB_DIR/links.txt" <<EOF
@@ -137,7 +140,7 @@ VLESS-Reality:
 vless://$uuid@$ip:$reality_port?encryption=none&flow=xtls-rprx-vision&security=reality&sni=$sni&fp=chrome&pbk=$pub&sid=$short_id&type=tcp#reality-$(hostname)
 
 Hysteria2:
-hysteria2://$hy2_pass@$ip:$hy2_port?security=tls&alpn=h3&sni=$sni&pinSHA256=$pin#hy2-$(hostname)
+hysteria2://$hy2_pass@$ip:$hy2_port?insecure=1&alpn=h3&sni=$sni&pinSHA256=$pin#hy2-$(hostname)
 EOF
   chmod 600 "$SB_DIR/links.txt"
   echo "$reality_port $hy2_port" > "$SB_DIR/ports.txt"
