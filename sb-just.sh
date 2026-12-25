@@ -172,7 +172,8 @@ add_warp_unlock() {
           "netflix.com","nflxvideo.net","nflximg.net","nflxext.com",
           "disneyplus.com","disney-plus.net","dssott.com","bamgrid.com",
           "hulu.com","hbomax.com","max.com","primevideo.com","amazonvideo.com",
-          "spotify.com","openai.com","chatgpt.com"
+          "spotify.com","openai.com","chatgpt.com",
+          "gemini.google.com","generativelanguage.googleapis.com","aistudio.google.com"
         ],
         "outbound": "warp-out"
       }]' "$SB_DIR/config.json" > "$tmp"
