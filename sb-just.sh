@@ -552,7 +552,7 @@ install_shortcut() { # install_shortcut [keep]  keep=已装好最新版，只补
     if [[ -f "$self" && "$self" != /dev/fd/* ]]; then
       cp "$self" "$tmp"
     else
-      curl -fsSL --connect-timeout 5 --max-time 30 -o "$tmp" "$SCRIPT_URL" \
+      curl -fsSL --connect-timeout 5 --max-time 30 -o "$tmp" "${SCRIPT_URL}?t=$(date +%s)" \
         || { rm -f "$tmp"; yellow "快捷命令安装失败：下载脚本失败，不影响节点，之后重跑安装可补"; return 0; }
     fi
     if bash -n "$tmp" && grep -q 'sing-box 精简加固版' "$tmp"; then
@@ -640,7 +640,7 @@ refresh_menu_info() {
   fi
   command -v curl >/dev/null 2>&1 || return 0
   local d; d="$(mktemp -d 2>/dev/null)" || return 0
-  ( curl -fsSL --connect-timeout 2 --max-time 2 "$SCRIPT_URL" 2>/dev/null \
+  ( curl -fsSL --connect-timeout 2 --max-time 2 "${SCRIPT_URL}?t=$(date +%s)" 2>/dev/null \
       | sed -n 's/^SCRIPT_VERSION="\([^"]*\)".*/\1/p' | head -1 > "$d/script" ) &
   ( curl -fsSL -4 --connect-timeout 2 --max-time 2 https://api.ipify.org 2>/dev/null > "$d/v4" ) &
   ( curl -fsSL -6 --connect-timeout 2 --max-time 2 https://api6.ipify.org 2>/dev/null > "$d/v6" ) &
@@ -858,7 +858,7 @@ do_unlock_check() {
 do_update_script() {
   mkdir -p "$(dirname "$SELF_INSTALL")"
   local tmp; tmp="$(mktemp)"
-  if curl -fsSL --connect-timeout 5 --max-time 30 -o "$tmp" "$SCRIPT_URL" \
+  if curl -fsSL --connect-timeout 5 --max-time 30 -o "$tmp" "${SCRIPT_URL}?t=$(date +%s)" \
      && bash -n "$tmp" && grep -q 'sing-box 精简加固版' "$tmp"; then
     install -m 0755 "$tmp" "$SELF_INSTALL"
     rm -f "$tmp"
