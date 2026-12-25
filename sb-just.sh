@@ -516,7 +516,7 @@ EOF
 is_our_shortcut() { # is_our_shortcut 路径
   local p="$1"
   [[ -L "$p" && "$(readlink "$p")" == "$SELF_INSTALL" ]] && return 0
-  [[ -f "$p" ]] && grep -q 'sb-just — sing-box' "$p" 2>/dev/null && return 0
+  [[ -f "$p" ]] && grep -q 'sing-box 精简加固版' "$p" 2>/dev/null && return 0
   return 1
 }
 
@@ -534,7 +534,7 @@ install_shortcut() { # install_shortcut [keep]  keep=已装好最新版，只补
       curl -fsSL --connect-timeout 5 --max-time 30 -o "$tmp" "$SCRIPT_URL" \
         || { rm -f "$tmp"; yellow "快捷命令安装失败：下载脚本失败，不影响节点，之后重跑安装可补"; return 0; }
     fi
-    if bash -n "$tmp" && grep -q 'sb-just — sing-box' "$tmp"; then
+    if bash -n "$tmp" && grep -q 'sing-box 精简加固版' "$tmp"; then
       install -m 0755 "$tmp" "$SELF_INSTALL"
     else
       rm -f "$tmp"; yellow "快捷命令安装失败：脚本校验不过，不影响节点"; return 0
@@ -838,7 +838,7 @@ do_update_script() {
   mkdir -p "$(dirname "$SELF_INSTALL")"
   local tmp; tmp="$(mktemp)"
   if curl -fsSL --connect-timeout 5 --max-time 30 -o "$tmp" "$SCRIPT_URL" \
-     && bash -n "$tmp" && grep -q 'sb-just — sing-box' "$tmp"; then
+     && bash -n "$tmp" && grep -q 'sing-box 精简加固版' "$tmp"; then
     install -m 0755 "$tmp" "$SELF_INSTALL"
     rm -f "$tmp"
     install_shortcut keep
@@ -1068,7 +1068,7 @@ main_menu() {
     check_core_update
     refresh_menu_info
     echo
-    green "sb-just — sing-box 精简加固版（Reality + Hysteria2）"
+    green "sing-box 精简加固版（Reality + Hysteria2）"
     if [[ -f "$SB_DIR/config.json" ]]; then
       systemctl is-active --quiet sing-box \
         && green "状态：运行中  端口(Reality/Hy2): $(cat "$SB_DIR/ports.txt" 2>/dev/null)" \
@@ -1097,7 +1097,7 @@ main_menu() {
       2) run_menu_action do_uninstall ;;
       3) run_menu_action do_change_config ;;
       4) run_menu_action do_change_ports ;;
-      5) run_menu_action do_unlock_check ;;
+      5) run_menu_action do_unlock_check; read -r -p "按回车返回菜单" _ ;;
       6)
         echo "1：重启  2：关闭"
         local sub; read -r -p "请选择【1-2】：" sub
@@ -1106,8 +1106,8 @@ main_menu() {
         ;;
       7) run_menu_action do_update_script ;;
       8) run_menu_action do_update_core ;;
-      9) show_links || true ;;
-      10) journalctl -u sing-box -n 50 --no-pager || true ;;
+      9) show_links || true; read -r -p "按回车返回菜单" _ ;;
+      10) journalctl -u sing-box -n 50 --no-pager || true; read -r -p "按回车返回菜单" _ ;;
       11) run_menu_action setup_bbr ;;
       12) run_menu_action do_acme ;;
       0) exit 0 ;;
