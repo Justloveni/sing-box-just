@@ -434,17 +434,10 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
-User=$SB_USER
+User=root
 ExecStart=$SB_BIN run -c $SB_DIR/config.json
 Restart=on-failure
 RestartSec=5
-AmbientCapabilities=CAP_NET_BIND_SERVICE
-CapabilityBoundingSet=CAP_NET_BIND_SERVICE
-NoNewPrivileges=true
-ProtectSystem=strict
-ProtectHome=true
-PrivateTmp=true
-ReadWritePaths=$SB_DIR
 LimitNOFILE=1048576
 
 [Install]
