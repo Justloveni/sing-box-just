@@ -673,11 +673,11 @@ show_menu_info() {
   local line="~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~"
   red "$line"
   if [[ -z "$SCRIPT_LATEST" ]]; then
-    echo "当前 sb-just 脚本版本：${C_BBLUE}v$SCRIPT_VERSION${C_PLAIN}（最新版检查失败，菜单 7 可更新）"
+    echo "当前脚本版本：${C_BBLUE}v$SCRIPT_VERSION${C_PLAIN}（最新版检查失败，菜单 7 可更新）"
   elif [[ "$SCRIPT_LATEST" == "$SCRIPT_VERSION" ]]; then
-    echo "当前 sb-just 脚本版本：${C_BBLUE}v$SCRIPT_VERSION${C_PLAIN} (已是最新版)"
+    echo "当前脚本版本：${C_BBLUE}v$SCRIPT_VERSION${C_PLAIN} (已是最新版)"
   else
-    echo "当前 sb-just 脚本版本：${C_BBLUE}v$SCRIPT_VERSION${C_PLAIN}，检测到最新版：${C_YELLOW}v$SCRIPT_LATEST${C_PLAIN} (可选择7进行更新)"
+    echo "当前脚本版本：${C_BBLUE}v$SCRIPT_VERSION${C_PLAIN}，检测到最新版：${C_YELLOW}v$SCRIPT_LATEST${C_PLAIN} (可选择7进行更新)"
   fi
   if [[ -n "$CORE_CURRENT" && -n "$CORE_LATEST" ]]; then
     if [[ "$CORE_LATEST" == "$CORE_CURRENT" ]]; then
@@ -1106,7 +1106,7 @@ main_menu() {
     green " 4. 更改端口"
     green " 5. 查看解锁情况"
     green " 6. 关闭/重启 Sing-box"
-    green " 7. 更新 sb-just 脚本"
+    green " 7. 更新脚本"
     green " 8. 更新 Sing-box 内核（最新正式版，校验哈希）"
     white "----------------------------------------------------------------------------------"
     green " 9. 查看节点链接与复合链接"
