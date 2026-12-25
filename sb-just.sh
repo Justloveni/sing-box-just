@@ -72,8 +72,9 @@ backup_state() {
   rm -rf "$SB_DIR/.backup"; mkdir -p "$SB_DIR/.backup"
   local f
   for f in config.json state.env ports.txt links.txt mihomo.yaml subscription.txt hy2.crt hy2.key acme.crt acme.key; do
-    [[ -f "$SB_DIR/$f" ]] && cp -a "$SB_DIR/$f" "$SB_DIR/.backup/$f"
+    if [[ -f "$SB_DIR/$f" ]]; then cp -a "$SB_DIR/$f" "$SB_DIR/.backup/$f"; fi
   done
+  return 0
 }
 restore_state() {
   [[ -d "$SB_DIR/.backup" ]] || return 1
