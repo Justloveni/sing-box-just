@@ -324,15 +324,12 @@ write_links() {
   fi
   hy2_link="hysteria2://$HY2_PASS@$ip:$HY2_PORT?insecure=$hy2_insecure&alpn=h3&sni=$hy2_sni$hy2_pin_param#$hy2_name"
   cat > "$SB_DIR/links.txt" <<EOF
-VLESS-Reality:
-$reality_link
-
-Hysteria2:
-$hy2_link
-
-复合链接文件（与本文件同目录，权限 600，不要外发）:
-Mihomo/Clash 配置: $SB_DIR/mihomo.yaml
-通用订阅(base64):  $SB_DIR/subscription.txt
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+🚀【 Vless-reality 】$reality_link
+🚀【  Hysteria-2   】$hy2_link
+Mihomo/Clash 配置文件: $SB_DIR/mihomo.yaml
+通用订阅文件: $SB_DIR/subscription.txt
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 EOF
   # Mihomo/Clash 配置：两个节点 + 自动/手动选择组 + 国内直连、其余代理
   cat > "$SB_DIR/mihomo.yaml" <<EOF
@@ -416,11 +413,7 @@ EOF
 show_links() {
   if [[ ! -f "$SB_DIR/links.txt" ]]; then red "未安装"; return 1; fi
   cat "$SB_DIR/links.txt"
-  echo
-  green "复合链接文件（只生成本地文件，不开 HTTP 订阅服务）："
-  echo "  Mihomo/Clash 配置: $SB_DIR/mihomo.yaml（Clash Mi 导入此文件）"
-  echo "  通用订阅(base64):  $SB_DIR/subscription.txt（内容如下，Surge/SFA 按订阅导入）"
-  cat "$SB_DIR/subscription.txt" 2>/dev/null || true
+  echo "查看通用订阅内容: cat $SB_DIR/subscription.txt"
 }
 
 restart_and_show() {
