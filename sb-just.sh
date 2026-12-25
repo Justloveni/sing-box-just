@@ -87,8 +87,22 @@ restore_state() {
 }
 
 install_deps() {
-  apt-get update -qq
-  DEBIAN_FRONTEND=noninteractive apt-get install -y -qq curl tar openssl jq iptables xxd ca-certificates >/dev/null
+  local missing=()
+  local cmd
+  for cmd in curl tar openssl jq iptables xxd; do
+    command -v "$cmd" >/dev/null 2>&1 || missing+=("$cmd")
+  done
+  [[ -f /etc/ssl/certs/ca-certificates.crt ]] || missing+=(ca-certificates)
+  if [[ ${#missing[@]} -eq 0 ]]; then
+    green "依赖已齐全，跳过 apt 安装"
+    return 0
+  fi
+  green "安装缺少的依赖: ${missing[*]}"
+  # 第三方源（如 Steam）签名失效会让 apt-get update 报错，但不影响官方源；
+  # 容忍 update 失败，继续尝试安装，装不上再明确报错。
+  apt-get update -qq || yellow "apt-get update 有源报错（多为第三方源签名失效），继续尝试安装依赖"
+  DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "${missing[@]}" >/dev/null \
+    || { red "依赖安装失败: ${missing[*]}，请检查 apt 源后重试"; return 1; }
 }
 
 download_singbox() {
@@ -669,7 +683,11 @@ do_update_core() {
 install_acmesh() {
   [[ -x /root/.acme.sh/acme.sh ]] && return 0
   green "安装 acme.sh v${ACME_VERSION}（校验 SHA256）..."
-  DEBIAN_FRONTEND=noninteractive apt-get install -y -qq socat >/dev/null
+  command -v socat >/dev/null 2>&1 || {
+    apt-get update -qq || yellow "apt-get update 有源报错，继续尝试安装 socat"
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq socat >/dev/null \
+      || { red "socat 安装失败，请检查 apt 源后重试"; return 1; }
+  }
   local tmp; tmp="$(mktemp -d)"
   curl -fsSL --retry 3 -o "$tmp/acme.tar.gz" \
     "https://github.com/acmesh-official/acme.sh/archive/refs/tags/${ACME_VERSION}.tar.gz"
