@@ -204,7 +204,7 @@ gen_config() {
   # Hy2 自签证书（客户端 insecure=1 + pinSHA256 固定证书指纹）
   openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
     -keyout "$SB_DIR/hy2.key" -out "$SB_DIR/hy2.crt" -days 3650 -nodes \
-    -subj "/CN=$sni" >/dev/null 2>&1
+    -subj "/CN=$sni" >/dev/null
   local pin
   # pinSHA256 是整张证书的 SHA256 指纹（hex），不是公钥的 base64 pin
   pin="$(openssl x509 -in "$SB_DIR/hy2.crt" -noout -fingerprint -sha256 \
@@ -840,7 +840,7 @@ run_menu_action() {
   # 子 shell 里再显式打开，动作内部该中止就中止。
   local rc=0
   set +e
-  ( set -e; "$@" )
+  ( set -e; trap 'red "出错位置: 第 $LINENO 行: $BASH_COMMAND"' ERR; "$@" )
   rc=$?
   set -e
   [[ $rc -ne 0 ]] && yellow "操作未完成，已返回菜单"
