@@ -11,6 +11,7 @@
 #   - 安装后脚本落到本机固定位置，任意目录输入 st 打开菜单
 set -euo pipefail
 
+SCRIPT_VERSION="26.12.25"
 SB_VERSION="1.14.10"
 # 官方 release 资产 SHA256（github.com/SagerNet/sing-box v1.14.10）
 declare -A SB_SHA256=(
@@ -19,7 +20,7 @@ declare -A SB_SHA256=(
 )
 ACME_VERSION="3.1.8"
 ACME_SHA256="86aaff8ad8b4fd1c93a3fd376d2f7a90640d904fd84ccb28fdb60bdd72a1a3a7"
-SB_DIR="/etc/s-box"
+SB_DIR="${SB_JUST_DIR:-/etc/s-box}"
 SB_BIN="${SB_JUST_SB_BIN:-/usr/local/bin/sing-box}"
 SB_USER="sing-box"
 # 脚本本机固定位置 + 快捷命令 st（冲突时退到 sbj，绝不覆盖已有命令）
@@ -27,6 +28,7 @@ SELF_INSTALL="${SB_JUST_SELF:-/usr/local/lib/sb-just/sb-just.sh}"
 ST_LINK_DIR="${SB_JUST_LINK_DIR:-/usr/local/bin}"
 SCRIPT_URL="https://raw.githubusercontent.com/Justloveni/sing-box-just/main/sb-just.sh"
 UPDATE_CACHE="${SB_JUST_UPDATE_CACHE:-$SB_DIR/.update-check}"
+INFO_CACHE="${SB_JUST_INFO_CACHE:-$SB_DIR/.menu-info}"
 
 red()   { printf '\033[31m%s\033[0m\n' "$*"; }
 green() { printf '\033[32m%s\033[0m\n' "$*"; }
@@ -571,12 +573,16 @@ remove_shortcut() {
 # 打开菜单时查一次内核新版：2 秒超时、失败静默、结果缓存 6 小时，
 # 菜单反复重绘不重复查。结果放 UPDATE_HINT，状态行显示。
 UPDATE_HINT=""
+CORE_CURRENT=""
+CORE_LATEST=""
 check_core_update() {
   UPDATE_HINT=""
+  CORE_CURRENT=""; CORE_LATEST=""
   [[ -x "$SB_BIN" ]] || return 0
   local current latest now cached_at cached_latest
   current="$("$SB_BIN" version 2>/dev/null | head -1 | awk '{print $3}')"
   [[ "$current" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 0
+  CORE_CURRENT="$current"
   now="$(date +%s)"
   if [[ -f "$UPDATE_CACHE" ]]; then
     read -r cached_at cached_latest < "$UPDATE_CACHE" || true
@@ -595,10 +601,125 @@ check_core_update() {
       return 0
     fi
   fi
+  CORE_LATEST="$latest"
   if [[ "$latest" != "$current" ]] \
      && [[ "$(printf '%s\n%s\n' "$current" "$latest" | sort -V | tail -1)" == "$latest" ]]; then
     UPDATE_HINT="内核有新版 v$latest（当前 v$current），菜单 8 更新"
   fi
+  return 0
+}
+
+# ---- 菜单下方信息区（仿原版：版本/VPS状态/节点/WARP分流）----
+# 网络查询全部 2 秒超时、并行跑、失败静默显示未知，结果缓存 6 小时，
+# 打开菜单不卡。只读 state.env 的端口/SNI/证书域名，绝不显示凭据。
+SCRIPT_LATEST=""; PUB_IPV4=""; PUB_IPV6=""; SERVER_REGION=""
+refresh_menu_info() {
+  SCRIPT_LATEST=""; PUB_IPV4=""; PUB_IPV6=""; SERVER_REGION=""
+  local now cached_at
+  now="$(date +%s 2>/dev/null || echo 0)"
+  if [[ -f "$INFO_CACHE" ]]; then
+    IFS='|' read -r cached_at SCRIPT_LATEST PUB_IPV4 PUB_IPV6 SERVER_REGION < "$INFO_CACHE" || true
+    if [[ "${cached_at:-0}" =~ ^[0-9]+$ ]] && (( now - cached_at < 21600 )); then
+      return 0
+    fi
+    SCRIPT_LATEST=""; PUB_IPV4=""; PUB_IPV6=""; SERVER_REGION=""
+  fi
+  command -v curl >/dev/null 2>&1 || return 0
+  local d; d="$(mktemp -d 2>/dev/null)" || return 0
+  ( curl -fsSL --connect-timeout 2 --max-time 2 "$SCRIPT_URL" 2>/dev/null \
+      | sed -n 's/^SCRIPT_VERSION="\([^"]*\)".*/\1/p' | head -1 > "$d/script" ) &
+  ( curl -fsSL -4 --connect-timeout 2 --max-time 2 https://api.ipify.org 2>/dev/null > "$d/v4" ) &
+  ( curl -fsSL -6 --connect-timeout 2 --max-time 2 https://api6.ipify.org 2>/dev/null > "$d/v6" ) &
+  ( curl -fsSL --connect-timeout 2 --max-time 2 \
+      'http://ip-api.com/json/?fields=status,country,regionName,city' 2>/dev/null > "$d/region" ) &
+  wait 2>/dev/null || true
+  SCRIPT_LATEST="$(cat "$d/script" 2>/dev/null || true)"
+  PUB_IPV4="$(cat "$d/v4" 2>/dev/null || true)"
+  PUB_IPV6="$(cat "$d/v6" 2>/dev/null || true)"
+  if command -v jq >/dev/null 2>&1 && [[ -s "$d/region" ]]; then
+    SERVER_REGION="$(jq -r 'select(.status=="success") | [.country,.regionName,.city] | map(select(. != "" and . != null)) | join(", ")' "$d/region" 2>/dev/null || true)"
+  fi
+  rm -rf "$d"
+  [[ "$SCRIPT_LATEST" =~ ^[0-9][0-9A-Za-z.-]*$ ]] || SCRIPT_LATEST=""
+  [[ "$PUB_IPV4" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || PUB_IPV4=""
+  [[ "$PUB_IPV6" == *:* ]] || PUB_IPV6=""
+  # 至少查到一项才写缓存，无网时不把「未知」缓存 6 小时
+  if [[ -n "$SCRIPT_LATEST$PUB_IPV4$SERVER_REGION" && -d "$SB_DIR" ]]; then
+    echo "$now|$SCRIPT_LATEST|$PUB_IPV4|$PUB_IPV6|$SERVER_REGION" > "$INFO_CACHE" 2>/dev/null || true
+  fi
+  return 0
+}
+
+state_value() { # state_value KEY：只取单个字段，不 source 整个文件
+  [[ -f "$SB_DIR/state.env" ]] || return 0
+  awk -F= -v k="$1" '$1==k{sub(/^[^=]*=/,""); print; exit}' "$SB_DIR/state.env" 2>/dev/null || true
+}
+
+show_menu_info() {
+  local line="~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~"
+  echo "$line"
+  if [[ -z "$SCRIPT_LATEST" ]]; then
+    echo "当前 sb-just 脚本版本：v$SCRIPT_VERSION（最新版检查失败，菜单 7 可更新）"
+  elif [[ "$SCRIPT_LATEST" == "$SCRIPT_VERSION" ]]; then
+    echo "当前 sb-just 脚本版本：v$SCRIPT_VERSION (已是最新版)"
+  else
+    echo "当前 sb-just 脚本版本：v$SCRIPT_VERSION，检测到最新版：v$SCRIPT_LATEST (可选择7进行更新)"
+  fi
+  if [[ -n "$CORE_CURRENT" && -n "$CORE_LATEST" ]]; then
+    if [[ "$CORE_LATEST" == "$CORE_CURRENT" ]]; then
+      echo "当前 Sing-box 已安装正式版内核：$CORE_CURRENT (已是最新版)"
+    else
+      echo "当前 Sing-box 已安装正式版内核：$CORE_CURRENT"
+      echo "检测到最新 Sing-box 正式版内核：$CORE_LATEST (可选择8进行更新)"
+    fi
+  elif [[ -n "$CORE_CURRENT" ]]; then
+    echo "当前 Sing-box 已安装正式版内核：$CORE_CURRENT（最新版检查失败）"
+  else
+    echo "当前 Sing-box 内核：未安装"
+  fi
+  echo "$line"
+  local os_name virt bbr
+  os_name="$(sed -n 's/^PRETTY_NAME="\(.*\)"$/\1/p' /etc/os-release 2>/dev/null | head -1)"
+  virt="$(systemd-detect-virt 2>/dev/null || true)"; [[ -n "$virt" ]] || virt="未知"
+  bbr="$(sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null || true)"; [[ -n "$bbr" ]] || bbr="未知"
+  echo "VPS状态如下："
+  echo "系统:${os_name:-未知}  内核:$(uname -r 2>/dev/null || echo 未知)  处理器:$(uname -m 2>/dev/null || echo 未知)  虚拟化:$virt  BBR算法:$bbr"
+  echo "本地IPV4地址：${PUB_IPV4:-未知}   本地IPV6地址：${PUB_IPV6:-无IPV6}"
+  echo "服务器地区：${SERVER_REGION:-未知}"
+  if [[ -f "$SB_DIR/config.json" ]]; then
+    if systemctl is-active --quiet sing-box 2>/dev/null; then
+      echo "Sing-box状态：运行中"
+    else
+      echo "Sing-box状态：未运行"
+    fi
+  else
+    echo "Sing-box状态：未安装"
+  fi
+  echo "$line"
+  if [[ -f "$SB_DIR/config.json" && -f "$SB_DIR/state.env" ]]; then
+    local rp hp sni cert_domain cert_form
+    rp="$(state_value REALITY_PORT)"; hp="$(state_value HY2_PORT)"
+    sni="$(state_value SNI)"; cert_domain="$(state_value CERT_DOMAIN)"
+    if [[ -n "$cert_domain" ]]; then cert_form="Acme域名证书 ($cert_domain)"; else cert_form="自签证书"; fi
+    echo "Sing-box节点关键信息、已分流域名情况如下："
+    echo "🚀【 Vless-reality 】端口:${rp:-未知}  Reality域名证书伪装地址：${sni:-未知}"
+    echo "🚀【  Hysteria-2   】端口:${hp:-未知}  证书形式:$cert_form"
+    local warp_domains warp_count
+    warp_domains=""
+    if command -v jq >/dev/null 2>&1 && jq -e '.endpoints[]? | select(.tag=="warp-out")' "$SB_DIR/config.json" >/dev/null 2>&1; then
+      warp_domains="$(jq -r '[.route.rules[]? | select(.outbound=="warp-out") | .domain_suffix[]?] | join(" ")' "$SB_DIR/config.json" 2>/dev/null || true)"
+      warp_count="$(jq -r '[.route.rules[]? | select(.outbound=="warp-out") | .domain_suffix[]?] | length' "$SB_DIR/config.json" 2>/dev/null || echo 0)"
+      echo "WARP分流状态：已开启（流媒体/AI 域名走 WARP，其余直连）"
+      echo "已分流域名 $warp_count 个：${warp_domains:-无}"
+    else
+      echo "WARP分流状态：未开启"
+      echo "未设置域名分流"
+    fi
+  else
+    echo "Sing-box节点关键信息：未安装，选择 1 一键安装"
+    echo "未设置域名分流"
+  fi
+  echo "$line"
   return 0
 }
 
@@ -950,8 +1071,9 @@ main_menu() {
   if [[ -f "$SB_DIR/config.json" && ! -e "$ST_LINK_DIR/st" && ! -e "$ST_LINK_DIR/sbj" ]]; then
     install_shortcut
   fi
-  check_core_update
   while true; do
+    check_core_update
+    refresh_menu_info
     echo
     green "sb-just — sing-box 精简加固版（Reality + Hysteria2）"
     if [[ -f "$SB_DIR/config.json" ]]; then
@@ -961,7 +1083,6 @@ main_menu() {
     else
       yellow "状态：未安装"
     fi
-    [[ -n "$UPDATE_HINT" ]] && yellow "提示：$UPDATE_HINT"
     echo " 1. 一键安装 Sing-box"
     echo " 2. 删除卸载 Sing-box"
     echo " 3. 变更配置 【SNI/UUID密码/WARP解锁开关】"
@@ -975,6 +1096,7 @@ main_menu() {
     echo "11. 开启 BBR+FQ 加速"
     echo "12. Acme 域名证书 【Let's Encrypt 申请/续期/切回自签】"
     echo " 0. 退出脚本"
+    show_menu_info
     local choice
     read -r -p "请输入数字【0-12】：" choice
     case "$choice" in
