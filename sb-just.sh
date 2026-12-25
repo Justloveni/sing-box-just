@@ -6,7 +6,9 @@
 #   - 不开订阅 HTTP 服务（复合链接只生成本地文件 mihomo.yaml/subscription.txt）、
 #     不推 Telegram/GitLab、不下载闭源二进制
 #   - 只装 VLESS-Reality + Hysteria2 两个协议
-#   - 配置目录 700、配置文件 600，服务以非 root 用户运行
+#   - 配置目录 700、配置文件 600；服务以 root 运行（沙箱/非 root 会让
+#     进程无法外拨，DNS/Reality/WARP 全挂，2026-12-25 实装踩过，不要改回去）
+#   - 安装后脚本落到本机固定位置，任意目录输入 st 打开菜单
 set -euo pipefail
 
 SB_VERSION="1.14.10"
@@ -18,8 +20,13 @@ declare -A SB_SHA256=(
 ACME_VERSION="3.1.8"
 ACME_SHA256="86aaff8ad8b4fd1c93a3fd376d2f7a90640d904fd84ccb28fdb60bdd72a1a3a7"
 SB_DIR="/etc/s-box"
-SB_BIN="/usr/local/bin/sing-box"
+SB_BIN="${SB_JUST_SB_BIN:-/usr/local/bin/sing-box}"
 SB_USER="sing-box"
+# 脚本本机固定位置 + 快捷命令 st（冲突时退到 sbj，绝不覆盖已有命令）
+SELF_INSTALL="${SB_JUST_SELF:-/usr/local/lib/sb-just/sb-just.sh}"
+ST_LINK_DIR="${SB_JUST_LINK_DIR:-/usr/local/bin}"
+SCRIPT_URL="https://raw.githubusercontent.com/Justloveni/sing-box-just/main/sb-just.sh"
+UPDATE_CACHE="${SB_JUST_UPDATE_CACHE:-$SB_DIR/.update-check}"
 
 red()   { printf '\033[31m%s\033[0m\n' "$*"; }
 green() { printf '\033[32m%s\033[0m\n' "$*"; }
@@ -508,6 +515,93 @@ EOF
   fi
 }
 
+# ---- 快捷命令 st + 内核更新提示 ----
+
+# 判断某个命令路径是不是我们装的（软链指向 SELF_INSTALL，或文件带标记）
+is_our_shortcut() { # is_our_shortcut 路径
+  local p="$1"
+  [[ -L "$p" && "$(readlink "$p")" == "$SELF_INSTALL" ]] && return 0
+  [[ -f "$p" ]] && grep -q 'sb-just — sing-box' "$p" 2>/dev/null && return 0
+  return 1
+}
+
+# 把脚本装到本机固定位置并建 st 快捷命令。
+# bash <(curl...) 运行时 $0 是 /dev/fd/63，没有本地文件可拷，
+# 就从仓库重新下载一份装好；本地文件运行则直接拷自己。
+install_shortcut() { # install_shortcut [keep]  keep=已装好最新版，只补软链不拷自己
+  mkdir -p "$(dirname "$SELF_INSTALL")" "$ST_LINK_DIR"
+  local self="${BASH_SOURCE[0]}"
+  if [[ "${1:-}" != "keep" && "$self" != "$SELF_INSTALL" ]]; then
+    local tmp; tmp="$(mktemp)"
+    if [[ -f "$self" && "$self" != /dev/fd/* ]]; then
+      cp "$self" "$tmp"
+    else
+      curl -fsSL --connect-timeout 5 --max-time 30 -o "$tmp" "$SCRIPT_URL" \
+        || { rm -f "$tmp"; yellow "快捷命令安装失败：下载脚本失败，不影响节点，之后重跑安装可补"; return 0; }
+    fi
+    if bash -n "$tmp" && grep -q 'sb-just — sing-box' "$tmp"; then
+      install -m 0755 "$tmp" "$SELF_INSTALL"
+    else
+      rm -f "$tmp"; yellow "快捷命令安装失败：脚本校验不过，不影响节点"; return 0
+    fi
+    rm -f "$tmp"
+  fi
+  local name
+  for name in st sbj; do
+    local link="$ST_LINK_DIR/$name"
+    if [[ ! -e "$link" && ! -L "$link" ]] || is_our_shortcut "$link"; then
+      ln -sfn "$SELF_INSTALL" "$link"
+      green "快捷命令已就绪：任意目录输入 $name 回车打开菜单"
+      return 0
+    fi
+    yellow "命令 $name 已被其他程序占用，不覆盖，试备选名"
+  done
+  yellow "st 和 sbj 都被占用，未创建快捷命令；手动运行：bash $SELF_INSTALL"
+  return 0
+}
+
+remove_shortcut() {
+  local name
+  for name in st sbj; do
+    if is_our_shortcut "$ST_LINK_DIR/$name"; then rm -f "$ST_LINK_DIR/$name"; fi
+  done
+  rm -rf "$(dirname "$SELF_INSTALL")"
+}
+
+# 打开菜单时查一次内核新版：2 秒超时、失败静默、结果缓存 6 小时，
+# 菜单反复重绘不重复查。结果放 UPDATE_HINT，状态行显示。
+UPDATE_HINT=""
+check_core_update() {
+  UPDATE_HINT=""
+  [[ -x "$SB_BIN" ]] || return 0
+  local current latest now cached_at cached_latest
+  current="$("$SB_BIN" version 2>/dev/null | head -1 | awk '{print $3}')"
+  [[ "$current" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 0
+  now="$(date +%s)"
+  if [[ -f "$UPDATE_CACHE" ]]; then
+    read -r cached_at cached_latest < "$UPDATE_CACHE" || true
+    if [[ "${cached_at:-0}" =~ ^[0-9]+$ ]] && (( now - cached_at < 21600 )); then
+      latest="${cached_latest:-}"
+    fi
+  fi
+  if [[ -z "${latest:-}" ]]; then
+    latest="$(curl -fsSL --connect-timeout 2 --max-time 2 \
+      https://api.github.com/repos/SagerNet/sing-box/releases/latest 2>/dev/null \
+      | jq -r '.tag_name // empty' 2>/dev/null | sed 's/^v//')" || latest=""
+    if [[ "$latest" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+      mkdir -p "$(dirname "$UPDATE_CACHE")" 2>/dev/null || true
+      echo "$now $latest" > "$UPDATE_CACHE" 2>/dev/null || true
+    else
+      return 0
+    fi
+  fi
+  if [[ "$latest" != "$current" ]] \
+     && [[ "$(printf '%s\n%s\n' "$current" "$latest" | sort -V | tail -1)" == "$latest" ]]; then
+    UPDATE_HINT="内核有新版 v$latest（当前 v$current），菜单 8 更新"
+  fi
+  return 0
+}
+
 # ---- 原版式菜单功能（只保留安全子集）----
 
 require_installed() {
@@ -624,20 +718,26 @@ do_unlock_check() {
   echo "Netflix 检测（本机直连）: $(curl -s -o /dev/null -w '%{http_code}' --max-time 10 https://www.netflix.com/title/70143836 || echo 超时)（200=可看完整库 404=仅自制/不可用）"
 }
 
-# 7. 更新脚本（从自己的仓库拉最新版覆盖当前文件）
+# 7. 更新脚本（从自己的仓库拉最新版，覆盖本机固定位置那份；
+# 管道运行和 st 运行都能更新，st 软链指向不变）
 do_update_script() {
-  local self="${BASH_SOURCE[0]}"
-  [[ -f "$self" ]] || { red "当前是管道运行，无法自更新；请重新下载脚本"; return 1; }
-  curl -fsSL -o "$self.new" \
-    https://raw.githubusercontent.com/Justloveni/sing-box-just/main/sb-just.sh \
-    && bash -n "$self.new" && mv "$self.new" "$self" \
-    && green "脚本已更新，重新运行生效" || red "更新失败，未改动原脚本"
+  mkdir -p "$(dirname "$SELF_INSTALL")"
+  local tmp; tmp="$(mktemp)"
+  if curl -fsSL --connect-timeout 5 --max-time 30 -o "$tmp" "$SCRIPT_URL" \
+     && bash -n "$tmp" && grep -q 'sb-just — sing-box' "$tmp"; then
+    install -m 0755 "$tmp" "$SELF_INSTALL"
+    rm -f "$tmp"
+    install_shortcut keep
+    green "脚本已更新，退出后输入 st 重新打开就是新版"
+  else
+    rm -f "$tmp"; red "更新失败，未改动原脚本"; return 1
+  fi
 }
 
 # 8. 更新内核到最新正式版（校验官方 digest）
 do_update_core() {
   local meta tag digest url tmp
-  meta="$(curl -fsSL https://api.github.com/repos/SagerNet/sing-box/releases/latest)"
+  meta="$(curl -fsSL --connect-timeout 5 --max-time 30 https://api.github.com/repos/SagerNet/sing-box/releases/latest)"
   tag="$(jq -r .tag_name <<<"$meta")"
   digest="$(jq -r --arg n "sing-box-${tag#v}-linux-${ARCH}.tar.gz" \
     '.assets[] | select(.name==$n) | .digest' <<<"$meta")"
@@ -667,7 +767,8 @@ do_update_core() {
       return 1
     fi
   fi
-  rm -f "$SB_BIN.bak"
+  rm -f "$SB_BIN.bak" "$UPDATE_CACHE"
+  green "内核已更新到 $tag"
 }
 
 # 12. Acme 域名证书（Let's Encrypt，给 Hy2 用正式证书替代自签）
@@ -810,13 +911,15 @@ do_install() {
   setup_service
   setup_firewall
   setup_bbr
-  green "安装完成。查看链接: bash $0 links（或菜单 9）；复合链接: $SB_DIR/mihomo.yaml、$SB_DIR/subscription.txt"
+  install_shortcut
+  green "安装完成。查看链接: 菜单 9；复合链接: $SB_DIR/mihomo.yaml、$SB_DIR/subscription.txt"
 }
 
 do_uninstall() {
   systemctl disable --now sing-box 2>/dev/null || true
   rm -f /etc/systemd/system/sing-box.service "$SB_BIN"
   systemctl daemon-reload
+  remove_shortcut
   local ans=""; read -r -p "删除配置目录 $SB_DIR（含节点凭据）? [y/N] " ans || true
   [[ "$ans" == [yY] ]] && rm -rf "$SB_DIR"
   green "已卸载（防火墙放行规则未动，需要的话手动删）"
@@ -843,6 +946,11 @@ run_menu_action() {
 }
 
 main_menu() {
+  # 已装过但还没有 st 的老用户：打开菜单顺手补上快捷命令，不用重装节点
+  if [[ -f "$SB_DIR/config.json" && ! -e "$ST_LINK_DIR/st" && ! -e "$ST_LINK_DIR/sbj" ]]; then
+    install_shortcut
+  fi
+  check_core_update
   while true; do
     echo
     green "sb-just — sing-box 精简加固版（Reality + Hysteria2）"
@@ -853,6 +961,7 @@ main_menu() {
     else
       yellow "状态：未安装"
     fi
+    [[ -n "$UPDATE_HINT" ]] && yellow "提示：$UPDATE_HINT"
     echo " 1. 一键安装 Sing-box"
     echo " 2. 删除卸载 Sing-box"
     echo " 3. 变更配置 【SNI/UUID密码/WARP解锁开关】"

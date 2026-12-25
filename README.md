@@ -12,7 +12,7 @@
 | 订阅服务 | busybox httpd 明文 HTTP，路径密码=节点 UUID | 无订阅服务，链接存本地 600 权限文件 |
 | 凭据外发 | 可推 Telegram、GitLab 链接含 private_token | 无 |
 | 协议 | Reality/VMess/Hy2/TUIC/AnyTLS/Argo/WARP 全家桶 | 只装 VLESS-Reality + Hysteria2 |
-| 运行用户 | root | 非 root 系统用户 + systemd 沙箱 |
+| 运行用户 | root | root（试过非 root+沙箱，进程无法外拨导致节点全挂，已改回） |
 | 配置权限 | 默认权限 | 目录 700、配置/私钥/链接 600 |
 | Hy2 证书 | 自签 + insecure 或 pin | 自签 + pinSHA256 固定 |
 
@@ -26,7 +26,12 @@ bash sb-just.sh status     # 状态
 bash sb-just.sh links      # 查看节点链接
 bash sb-just.sh restart    # 重启
 bash sb-just.sh uninstall  # 卸载
+st                         # 安装后任意目录输入 st 打开菜单（st 被占用时自动用 sbj）
 ```
+
+安装时脚本会落到本机 `/usr/local/lib/sb-just/sb-just.sh` 并建 `st` 快捷命令（`st` 已被其他程序占用则用 `sbj`，不覆盖已有命令）；已装过的机器打开新版菜单会自动补上，不用重装节点。菜单 7 更新脚本更新的就是这份，管道运行也能更新。卸载会一并清掉 `st` 和这份脚本。
+
+打开菜单时会自动查 sing-box 最新正式版（2 秒超时、失败静默、结果缓存 6 小时），有新版会在状态行提示，选菜单 8 更新（校验官方 digest，失败自动恢复旧内核）。
 
 菜单只保留安全子集：原版的 Telegram 推送、GitLab/本地 HTTP 订阅、Argo、CDN 优选、WARP-plus 等不做（Acme 已以加固方式加入，见下）。菜单里改配置/改端口/开关 WARP 时，新配置先校验通过才替换旧配置（校验失败保留旧配置），并恢复配置文件属主；更新内核时先备份旧内核，新内核校验现有配置失败会自动恢复；菜单里某个操作失败只返回菜单，不会退出脚本。
 
@@ -68,5 +73,5 @@ bash sb-just.sh uninstall  # 卸载
 
 ## 与原版功能对照
 
-已有：安装/卸载、变更配置（SNI/UUID密码/WARP开关）、改端口、解锁情况、重启、更新脚本、更新内核、节点链接+复合链接、日志、BBR+FQ、Acme 域名证书、WARP 流媒体分流。
+已有：安装/卸载、变更配置（SNI/UUID密码/WARP开关）、改端口、解锁情况、重启、更新脚本、更新内核（打开菜单自动提示新版）、节点链接+复合链接、日志、BBR+FQ、Acme 域名证书、WARP 流媒体分流、`st` 快捷命令。
 没做：Argo 隧道、Telegram 推送、GitLab/本地 HTTP 订阅、CDN 优选、WARP-plus、多协议全家桶——都是审计里确认的高风险或与精简定位冲突的功能，需要时单独评估再加。
