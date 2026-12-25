@@ -19,17 +19,17 @@
 ## 用法（Debian/Ubuntu，root）
 
 ```bash
-bash sb-just.sh            # 原版式数字菜单（1安装 2卸载 3变更配置 4改端口 5解锁情况
+bash just-sing-box.sh            # 原版式数字菜单（1安装 2卸载 3变更配置 4改端口 5解锁情况
                            #  6关闭/重启 7更新脚本 8更新内核 9节点/复合链接 10日志 11 BBR 12 Acme证书）
-bash sb-just.sh install    # 直接安装
-bash sb-just.sh status     # 状态
-bash sb-just.sh links      # 查看节点链接
-bash sb-just.sh restart    # 重启
-bash sb-just.sh uninstall  # 卸载
+bash just-sing-box.sh install    # 直接安装
+bash just-sing-box.sh status     # 状态
+bash just-sing-box.sh links      # 查看节点链接
+bash just-sing-box.sh restart    # 重启
+bash just-sing-box.sh uninstall  # 卸载
 st                         # 安装后任意目录输入 st 打开菜单（st 被占用时自动用 sbj）
 ```
 
-安装时脚本会落到本机 `/usr/local/lib/sb-just/sb-just.sh` 并建 `st` 快捷命令（`st` 已被其他程序占用则用 `sbj`，不覆盖已有命令）；已装过的机器打开新版菜单会自动补上，不用重装节点。菜单 7 更新脚本更新的就是这份，管道运行也能更新。卸载会一并清掉 `st` 和这份脚本。
+安装时脚本会落到本机 `/usr/local/lib/just-sing-box/just-sing-box.sh` 并建 `st` 快捷命令（`st` 已被其他程序占用则用 `sbj`，不覆盖已有命令）；已装过的机器打开新版菜单会自动补上，不用重装节点。菜单 7 更新脚本更新的就是这份，管道运行也能更新。卸载会一并清掉 `st` 和这份脚本。
 
 打开菜单时会自动查 sing-box 最新正式版（2 秒超时、失败静默、结果缓存 6 小时），有新版会在状态行提示，选菜单 8 更新（校验官方 digest，失败自动恢复旧内核）。
 
@@ -71,7 +71,7 @@ st                         # 安装后任意目录输入 st 打开菜单（st �
 
 ## BBR 加速（菜单 11，安装时自动开）
 
-写 `/etc/sysctl.d/99-sb-just.conf` 开 `fq + bbr` 并设开机加载 tcp_bbr 模块；内核不支持时自动跳过不报错。
+写 `/etc/sysctl.d/99-just-sing-box.conf` 开 `fq + bbr` 并设开机加载 tcp_bbr 模块；内核不支持时自动跳过不报错。
 
 ## 与原版功能对照
 
