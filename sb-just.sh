@@ -30,9 +30,19 @@ SCRIPT_URL="https://raw.githubusercontent.com/Justloveni/sing-box-just/main/sb-j
 UPDATE_CACHE="${SB_JUST_UPDATE_CACHE:-$SB_DIR/.update-check}"
 INFO_CACHE="${SB_JUST_INFO_CACHE:-$SB_DIR/.menu-info}"
 
-red()   { printf '\033[31m%s\033[0m\n' "$*"; }
-green() { printf '\033[32m%s\033[0m\n' "$*"; }
-yellow(){ printf '\033[33m%s\033[0m\n' "$*"; }
+# 配色仿原版 sing-box-yg：红/绿/黄/青蓝/蓝/白 + 加粗；非 tty 不输出颜色码
+if [[ -t 1 ]]; then
+  C_RED=$'\033[31m\033[01m'; C_GREEN=$'\033[32m\033[01m'; C_YELLOW=$'\033[33m\033[01m'
+  C_BLUE=$'\033[36m\033[01m'; C_BBLUE=$'\033[34m\033[01m'; C_WHITE=$'\033[37m\033[01m'
+  C_PLAIN=$'\033[0m'
+else
+  C_RED=""; C_GREEN=""; C_YELLOW=""; C_BLUE=""; C_BBLUE=""; C_WHITE=""; C_PLAIN=""
+fi
+red()   { printf '%s%s%s\n' "$C_RED" "$*" "$C_PLAIN"; }
+green() { printf '%s%s%s\n' "$C_GREEN" "$*" "$C_PLAIN"; }
+yellow(){ printf '%s%s%s\n' "$C_YELLOW" "$*" "$C_PLAIN"; }
+blue()  { printf '%s%s%s\n' "$C_BLUE" "$*" "$C_PLAIN"; }
+white() { printf '%s%s%s\n' "$C_WHITE" "$*" "$C_PLAIN"; }
 
 [[ $EUID -eq 0 ]] || { red "请用 root 运行"; exit 1; }
 command -v apt-get >/dev/null || { red "只支持 Debian/Ubuntu"; exit 1; }
@@ -412,8 +422,15 @@ EOF
 # 显示节点链接与复合链接文件路径（菜单 9 / 安装完成 / 改配置后）
 show_links() {
   if [[ ! -f "$SB_DIR/links.txt" ]]; then red "未安装"; return 1; fi
-  cat "$SB_DIR/links.txt"
-  echo "查看通用订阅内容: cat $SB_DIR/subscription.txt"
+  local l
+  while IFS= read -r l; do
+    case "$l" in
+      ~*) red "$l" ;;
+      🚀*) printf '🚀%s%s%s\n' "$C_YELLOW" "${l#🚀}" "$C_PLAIN" ;;
+      *) blue "$l" ;;
+    esac
+  done < "$SB_DIR/links.txt"
+  yellow "查看通用订阅内容: cat $SB_DIR/subscription.txt"
 }
 
 restart_and_show() {
@@ -650,69 +667,69 @@ state_value() { # state_value KEY：只取单个字段，不 source 整个文件
 
 show_menu_info() {
   local line="~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~"
-  echo "$line"
+  red "$line"
   if [[ -z "$SCRIPT_LATEST" ]]; then
-    echo "当前 sb-just 脚本版本：v$SCRIPT_VERSION（最新版检查失败，菜单 7 可更新）"
+    echo "当前 sb-just 脚本版本：${C_BBLUE}v$SCRIPT_VERSION${C_PLAIN}（最新版检查失败，菜单 7 可更新）"
   elif [[ "$SCRIPT_LATEST" == "$SCRIPT_VERSION" ]]; then
-    echo "当前 sb-just 脚本版本：v$SCRIPT_VERSION (已是最新版)"
+    echo "当前 sb-just 脚本版本：${C_BBLUE}v$SCRIPT_VERSION${C_PLAIN} (已是最新版)"
   else
-    echo "当前 sb-just 脚本版本：v$SCRIPT_VERSION，检测到最新版：v$SCRIPT_LATEST (可选择7进行更新)"
+    echo "当前 sb-just 脚本版本：${C_BBLUE}v$SCRIPT_VERSION${C_PLAIN}，检测到最新版：${C_YELLOW}v$SCRIPT_LATEST${C_PLAIN} (可选择7进行更新)"
   fi
   if [[ -n "$CORE_CURRENT" && -n "$CORE_LATEST" ]]; then
     if [[ "$CORE_LATEST" == "$CORE_CURRENT" ]]; then
-      echo "当前 Sing-box 已安装正式版内核：$CORE_CURRENT (已是最新版)"
+      echo "当前 Sing-box 已安装正式版内核：${C_BBLUE}$CORE_CURRENT${C_PLAIN} (已是最新版)"
     else
-      echo "当前 Sing-box 已安装正式版内核：$CORE_CURRENT"
-      echo "检测到最新 Sing-box 正式版内核：$CORE_LATEST (可选择8进行更新)"
+      echo "当前 Sing-box 已安装正式版内核：${C_BBLUE}$CORE_CURRENT${C_PLAIN}"
+      echo "检测到最新 Sing-box 正式版内核：${C_YELLOW}$CORE_LATEST${C_PLAIN} (可选择8进行更新)"
     fi
   elif [[ -n "$CORE_CURRENT" ]]; then
-    echo "当前 Sing-box 已安装正式版内核：$CORE_CURRENT（最新版检查失败）"
+    echo "当前 Sing-box 已安装正式版内核：${C_BBLUE}$CORE_CURRENT${C_PLAIN}（最新版检查失败）"
   else
-    echo "当前 Sing-box 内核：未安装"
+    echo "当前 Sing-box 内核：${C_RED}未安装${C_PLAIN}"
   fi
-  echo "$line"
+  red "$line"
   local os_name virt bbr
   os_name="$(sed -n 's/^PRETTY_NAME="\(.*\)"$/\1/p' /etc/os-release 2>/dev/null | head -1)"
   virt="$(systemd-detect-virt 2>/dev/null || true)"; [[ -n "$virt" ]] || virt="未知"
   bbr="$(sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null || true)"; [[ -n "$bbr" ]] || bbr="未知"
   echo "VPS状态如下："
-  echo "系统:${os_name:-未知}  内核:$(uname -r 2>/dev/null || echo 未知)  处理器:$(uname -m 2>/dev/null || echo 未知)  虚拟化:$virt  BBR算法:$bbr"
-  echo "本地IPV4地址：${PUB_IPV4:-未知}   本地IPV6地址：${PUB_IPV6:-无IPV6}"
-  echo "服务器地区：${SERVER_REGION:-未知}"
+  echo "系统:${C_BLUE}${os_name:-未知}${C_PLAIN}  内核:${C_BLUE}$(uname -r 2>/dev/null || echo 未知)${C_PLAIN}  处理器:${C_BLUE}$(uname -m 2>/dev/null || echo 未知)${C_PLAIN}  虚拟化:${C_BLUE}$virt${C_PLAIN}  BBR算法:${C_BLUE}$bbr${C_PLAIN}"
+  echo "本地IPV4地址：${C_BLUE}${PUB_IPV4:-未知}${C_PLAIN}   本地IPV6地址：${C_BLUE}${PUB_IPV6:-无IPV6}${C_PLAIN}"
+  echo "服务器地区：${C_BLUE}${SERVER_REGION:-未知}${C_PLAIN}"
   if [[ -f "$SB_DIR/config.json" ]]; then
     if systemctl is-active --quiet sing-box 2>/dev/null; then
-      echo "Sing-box状态：运行中"
+      echo "Sing-box状态：${C_BLUE}运行中${C_PLAIN}"
     else
-      echo "Sing-box状态：未运行"
+      echo "Sing-box状态：${C_YELLOW}未运行${C_PLAIN}"
     fi
   else
-    echo "Sing-box状态：未安装"
+    echo "Sing-box状态：${C_RED}未安装${C_PLAIN}"
   fi
-  echo "$line"
+  red "$line"
   if [[ -f "$SB_DIR/config.json" && -f "$SB_DIR/state.env" ]]; then
     local rp hp sni cert_domain cert_form
     rp="$(state_value REALITY_PORT)"; hp="$(state_value HY2_PORT)"
     sni="$(state_value SNI)"; cert_domain="$(state_value CERT_DOMAIN)"
     if [[ -n "$cert_domain" ]]; then cert_form="Acme域名证书 ($cert_domain)"; else cert_form="自签证书"; fi
     echo "Sing-box节点关键信息、已分流域名情况如下："
-    echo "🚀【 Vless-reality 】端口:${rp:-未知}  Reality域名证书伪装地址：${sni:-未知}"
-    echo "🚀【  Hysteria-2   】端口:${hp:-未知}  证书形式:$cert_form"
+    echo "🚀【 Vless-reality 】${C_YELLOW}端口:${rp:-未知}  Reality域名证书伪装地址：${sni:-未知}${C_PLAIN}"
+    echo "🚀【  Hysteria-2   】${C_YELLOW}端口:${hp:-未知}  证书形式:$cert_form${C_PLAIN}"
     local warp_domains warp_count
     warp_domains=""
     if command -v jq >/dev/null 2>&1 && jq -e '.endpoints[]? | select(.tag=="warp-out")' "$SB_DIR/config.json" >/dev/null 2>&1; then
       warp_domains="$(jq -r '[.route.rules[]? | select(.outbound=="warp-out") | .domain_suffix[]?] | join(" ")' "$SB_DIR/config.json" 2>/dev/null || true)"
       warp_count="$(jq -r '[.route.rules[]? | select(.outbound=="warp-out") | .domain_suffix[]?] | length' "$SB_DIR/config.json" 2>/dev/null || echo 0)"
-      echo "WARP分流状态：已开启（流媒体/AI 域名走 WARP，其余直连）"
+      echo "WARP分流状态：${C_BLUE}已开启${C_PLAIN}（流媒体/AI 域名走 WARP，其余直连）"
       echo "已分流域名 $warp_count 个：${warp_domains:-无}"
     else
-      echo "WARP分流状态：未开启"
+      echo "WARP分流状态：${C_YELLOW}未开启${C_PLAIN}"
       echo "未设置域名分流"
     fi
   else
     echo "Sing-box节点关键信息：未安装，选择 1 一键安装"
     echo "未设置域名分流"
   fi
-  echo "$line"
+  red "$line"
   return 0
 }
 
@@ -1068,7 +1085,9 @@ main_menu() {
     check_core_update
     refresh_menu_info
     echo
-    green "sing-box 精简加固版（Reality + Hysteria2）"
+    white "sing-box 精简加固版（Reality + Hysteria2）"
+    white "脚本快捷方式：st"
+    red "~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~"
     if [[ -f "$SB_DIR/config.json" ]]; then
       systemctl is-active --quiet sing-box \
         && green "状态：运行中  端口(Reality/Hy2): $(cat "$SB_DIR/ports.txt" 2>/dev/null)" \
@@ -1076,19 +1095,22 @@ main_menu() {
     else
       yellow "状态：未安装"
     fi
-    echo " 1. 一键安装 Sing-box"
-    echo " 2. 删除卸载 Sing-box"
-    echo " 3. 变更配置 【SNI/UUID密码/WARP解锁开关】"
-    echo " 4. 更改端口"
-    echo " 5. 查看解锁情况"
-    echo " 6. 关闭/重启 Sing-box"
-    echo " 7. 更新 sb-just 脚本"
-    echo " 8. 更新 Sing-box 内核（最新正式版，校验哈希）"
-    echo " 9. 查看节点链接与复合链接"
-    echo "10. 查看 Sing-box 运行日志"
-    echo "11. 开启 BBR+FQ 加速"
-    echo "12. Acme 域名证书 【Let's Encrypt 申请/续期/切回自签】"
-    echo " 0. 退出脚本"
+    green " 1. 一键安装 Sing-box"
+    green " 2. 删除卸载 Sing-box"
+    white "----------------------------------------------------------------------------------"
+    green " 3. 变更配置 【SNI/UUID密码/WARP解锁开关】"
+    green " 4. 更改端口"
+    green " 5. 查看解锁情况"
+    green " 6. 关闭/重启 Sing-box"
+    green " 7. 更新 sb-just 脚本"
+    green " 8. 更新 Sing-box 内核（最新正式版，校验哈希）"
+    white "----------------------------------------------------------------------------------"
+    green " 9. 查看节点链接与复合链接"
+    green "10. 查看 Sing-box 运行日志"
+    green "11. 开启 BBR+FQ 加速"
+    green "12. Acme 域名证书 【Let's Encrypt 申请/续期/切回自签】"
+    white "----------------------------------------------------------------------------------"
+    green " 0. 退出脚本"
     show_menu_info
     local choice
     read -r -p "请输入数字【0-12】：" choice
