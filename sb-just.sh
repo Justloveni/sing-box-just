@@ -63,6 +63,14 @@ ask() { # ask 提示 默认值 变量名
   printf -v "$var" '%s' "${input:-$def}"
 }
 
+# 菜单操作完成后暂停看结果，按回车才回主菜单。
+# 只在交互终端暂停：子命令 install/status 等不走菜单不会到这里，
+# 管道/重定向（非 tty）直接跳过，不卡脚本。
+pause_return() {
+  [[ -t 0 && -t 1 ]] || return 0
+  read -r -p "按回车返回菜单" _ || true
+}
+
 # mktemp 生成的文件是 root:600，直接 mv 覆盖 config.json 会让 sing-box
 # 服务用户读不了配置。每次替换配置后必须恢复属主和权限。
 fix_config_perms() {
@@ -1076,7 +1084,8 @@ run_menu_action() {
   ( set -e; trap 'red "出错位置: 第 $LINENO 行: $BASH_COMMAND"' ERR; "$@" )
   rc=$?
   set -e
-  [[ $rc -ne 0 ]] && yellow "操作未完成，已返回菜单"
+  [[ $rc -ne 0 ]] && yellow "操作未完成"
+  pause_return
   return 0
 }
 
@@ -1123,7 +1132,7 @@ main_menu() {
       2) run_menu_action do_uninstall ;;
       3) run_menu_action do_change_config ;;
       4) run_menu_action do_change_ports ;;
-      5) run_menu_action do_unlock_check; read -r -p "按回车返回菜单" _ ;;
+      5) run_menu_action do_unlock_check ;;
       6)
         echo "1：重启  2：关闭"
         local sub; read -r -p "请选择【1-2】：" sub
@@ -1132,8 +1141,8 @@ main_menu() {
         ;;
       7) run_menu_action do_update_script ;;
       8) run_menu_action do_update_core ;;
-      9) show_links || true; read -r -p "按回车返回菜单" _ ;;
-      10) journalctl -u sing-box -n 50 --no-pager || true; read -r -p "按回车返回菜单" _ ;;
+      9) show_links || true; pause_return ;;
+      10) journalctl -u sing-box -n 50 --no-pager || true; pause_return ;;
       11) run_menu_action setup_bbr ;;
       12) run_menu_action do_acme ;;
       0) exit 0 ;;
