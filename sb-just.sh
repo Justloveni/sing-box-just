@@ -34,15 +34,19 @@ INFO_CACHE="${SB_JUST_INFO_CACHE:-$SB_DIR/.menu-info}"
 if [[ -t 1 ]]; then
   C_RED=$'\033[31m\033[01m'; C_GREEN=$'\033[32m\033[01m'; C_YELLOW=$'\033[33m\033[01m'
   C_BLUE=$'\033[36m\033[01m'; C_BBLUE=$'\033[34m\033[01m'; C_WHITE=$'\033[37m\033[01m'
+  # 标题醒目色：亮绿加粗；快捷方式行亮青加粗，与标题区分
+  C_TITLE=$'\033[92m\033[01m'; C_SUBTITLE=$'\033[96m\033[01m'
   C_PLAIN=$'\033[0m'
 else
-  C_RED=""; C_GREEN=""; C_YELLOW=""; C_BLUE=""; C_BBLUE=""; C_WHITE=""; C_PLAIN=""
+  C_RED=""; C_GREEN=""; C_YELLOW=""; C_BLUE=""; C_BBLUE=""; C_WHITE=""; C_TITLE=""; C_SUBTITLE=""; C_PLAIN=""
 fi
 red()   { printf '%s%s%s\n' "$C_RED" "$*" "$C_PLAIN"; }
 green() { printf '%s%s%s\n' "$C_GREEN" "$*" "$C_PLAIN"; }
 yellow(){ printf '%s%s%s\n' "$C_YELLOW" "$*" "$C_PLAIN"; }
 blue()  { printf '%s%s%s\n' "$C_BLUE" "$*" "$C_PLAIN"; }
 white() { printf '%s%s%s\n' "$C_WHITE" "$*" "$C_PLAIN"; }
+title() { printf '%s%s%s\n' "$C_TITLE" "$*" "$C_PLAIN"; }
+subtitle() { printf '%s%s%s\n' "$C_SUBTITLE" "$*" "$C_PLAIN"; }
 
 [[ $EUID -eq 0 ]] || { red "请用 root 运行"; exit 1; }
 command -v apt-get >/dev/null || { red "只支持 Debian/Ubuntu"; exit 1; }
@@ -1085,8 +1089,8 @@ main_menu() {
     check_core_update
     refresh_menu_info
     echo
-    white "sing-box 精简加固版（Reality + Hysteria2）"
-    white "脚本快捷方式：st"
+    title "sing-box 精简加固版（Reality + Hysteria2）"
+    subtitle "脚本快捷方式：st"
     red "~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~"
     if [[ -f "$SB_DIR/config.json" ]]; then
       systemctl is-active --quiet sing-box \
