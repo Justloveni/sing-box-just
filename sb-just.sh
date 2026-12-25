@@ -3,7 +3,8 @@
 # 参考 yonggekkk/sing-box-yg 的思路重写，针对其审计问题做加固：
 #   - 固定 sing-box 版本并校验官方 SHA256，不拉远程脚本套娃
 #   - 不拆防火墙，只放行需要的端口
-#   - 不开订阅 HTTP 服务、不推 Telegram/GitLab、不下载闭源二进制
+#   - 不开订阅 HTTP 服务（复合链接只生成本地文件 mihomo.yaml/subscription.txt）、
+#     不推 Telegram/GitLab、不下载闭源二进制
 #   - 只装 VLESS-Reality + Hysteria2 两个协议
 #   - 配置目录 700、配置文件 600，服务以非 root 用户运行
 set -euo pipefail
@@ -14,6 +15,8 @@ declare -A SB_SHA256=(
   [amd64]="735c69efe07748af75f29ab5cb6c75b233980cc8591cb8439b037e2d1d1d00ef"
   [arm64]="93eb704158172adbc85b44670a3dc547db43efd4613a99400e84fdc079de7578"
 )
+ACME_VERSION="3.1.8"
+ACME_SHA256="86aaff8ad8b4fd1c93a3fd376d2f7a90640d904fd84ccb28fdb60bdd72a1a3a7"
 SB_DIR="/etc/s-box"
 SB_BIN="/usr/local/bin/sing-box"
 SB_USER="sing-box"
@@ -68,14 +71,14 @@ valid_sni() {
 backup_state() {
   rm -rf "$SB_DIR/.backup"; mkdir -p "$SB_DIR/.backup"
   local f
-  for f in config.json state.env ports.txt links.txt hy2.crt hy2.key; do
+  for f in config.json state.env ports.txt links.txt mihomo.yaml subscription.txt hy2.crt hy2.key acme.crt acme.key; do
     [[ -f "$SB_DIR/$f" ]] && cp -a "$SB_DIR/$f" "$SB_DIR/.backup/$f"
   done
 }
 restore_state() {
   [[ -d "$SB_DIR/.backup" ]] || return 1
   local f
-  for f in config.json state.env ports.txt links.txt hy2.crt hy2.key; do
+  for f in config.json state.env ports.txt links.txt mihomo.yaml subscription.txt hy2.crt hy2.key acme.crt acme.key; do
     if [[ -f "$SB_DIR/.backup/$f" ]]; then cp -a "$SB_DIR/.backup/$f" "$SB_DIR/$f"
     else rm -f "$SB_DIR/$f"; fi
   done
@@ -260,11 +263,17 @@ EOF
   chmod 600 "$SB_DIR/state.env"
   echo "$reality_port $hy2_port" > "$SB_DIR/ports.txt"
   write_links
-  green "节点链接（保存在 $SB_DIR/links.txt，不要外发）："
-  cat "$SB_DIR/links.txt"
+  green "节点链接与复合链接（保存在 $SB_DIR，不要外发）："
+  show_links
 }
 
-# 按 state.env 重新生成节点链接（改端口/UUID/SNI 后调用）
+# 按 state.env 重新生成节点链接与复合链接文件（改端口/UUID/SNI 后调用）
+# 复合链接只生成本地文件，不开 HTTP 订阅服务（保持原安全设计）：
+#   links.txt        两条单链接（vless:// / hysteria2://）
+#   mihomo.yaml      Mihomo/Clash 完整配置（Clash Mi 直接导入此文件）
+#   subscription.txt 通用订阅内容（两条链接 base64，Surge/SFA 等按订阅导入）
+# 需要订阅 URL 的话自己把 subscription.txt 放到可信的 HTTPS 托管处，
+# 不要用明文 HTTP，也不要喂给第三方订阅转换服务。
 write_links() {
   # shellcheck disable=SC1091
   source "$SB_DIR/state.env"
@@ -273,14 +282,120 @@ write_links() {
     ip="$(hostname -I | awk '{print $1}')"
     yellow "警告：没拿到公网 IP，链接里填的是本机地址 $ip，导入前请手动改成服务器公网 IP"
   fi
+  local host reality_name hy2_name reality_link hy2_link
+  host="$(hostname)"
+  reality_name="reality-$host"
+  hy2_name="hy2-$host"
+  reality_link="vless://$UUID@$ip:$REALITY_PORT?encryption=none&flow=xtls-rprx-vision&security=reality&sni=$SNI&fp=chrome&pbk=$REALITY_PUB&sid=$SHORT_ID&type=tcp#$reality_name"
+  # Hy2 用 Acme 域名证书时：SNI=域名、正式校验（续期换证书也不用改链接）；
+  # 自签证书时：insecure=1 + pinSHA256 固定指纹
+  local hy2_sni hy2_insecure hy2_pin_param hy2_skip_verify hy2_fp_line
+  if [[ -n "${CERT_DOMAIN:-}" ]]; then
+    hy2_sni="$CERT_DOMAIN"; hy2_insecure=0; hy2_pin_param=""
+    hy2_skip_verify=false; hy2_fp_line=""
+  else
+    hy2_sni="$SNI"; hy2_insecure=1; hy2_pin_param="&pinSHA256=$HY2_PIN"
+    hy2_skip_verify=true; hy2_fp_line="    fingerprint: \"$HY2_PIN\""
+  fi
+  hy2_link="hysteria2://$HY2_PASS@$ip:$HY2_PORT?insecure=$hy2_insecure&alpn=h3&sni=$hy2_sni$hy2_pin_param#$hy2_name"
   cat > "$SB_DIR/links.txt" <<EOF
 VLESS-Reality:
-vless://$UUID@$ip:$REALITY_PORT?encryption=none&flow=xtls-rprx-vision&security=reality&sni=$SNI&fp=chrome&pbk=$REALITY_PUB&sid=$SHORT_ID&type=tcp#reality-$(hostname)
+$reality_link
 
 Hysteria2:
-hysteria2://$HY2_PASS@$ip:$HY2_PORT?insecure=1&alpn=h3&sni=$SNI&pinSHA256=$HY2_PIN#hy2-$(hostname)
+$hy2_link
+
+复合链接文件（与本文件同目录，权限 600，不要外发）:
+Mihomo/Clash 配置: $SB_DIR/mihomo.yaml
+通用订阅(base64):  $SB_DIR/subscription.txt
 EOF
-  chmod 600 "$SB_DIR/links.txt"
+  # Mihomo/Clash 配置：两个节点 + 自动/手动选择组 + 国内直连、其余代理
+  cat > "$SB_DIR/mihomo.yaml" <<EOF
+# sb-just 生成的 Mihomo/Clash 配置，含节点凭据，不要外发
+mixed-port: 7890
+allow-lan: false
+mode: rule
+log-level: info
+ipv6: false
+unified-delay: true
+tcp-concurrent: true
+dns:
+  enable: true
+  listen: 127.0.0.1:1053
+  ipv6: false
+  enhanced-mode: fake-ip
+  fake-ip-range: 198.18.0.1/16
+  nameserver:
+    - https://dns.alidns.com/dns-query
+  fallback:
+    - https://dns.google/dns-query
+proxies:
+  - name: "$reality_name"
+    type: vless
+    server: $ip
+    port: $REALITY_PORT
+    uuid: $UUID
+    network: tcp
+    tls: true
+    udp: true
+    flow: xtls-rprx-vision
+    servername: $SNI
+    client-fingerprint: chrome
+    reality-opts:
+      public-key: $REALITY_PUB
+      short-id: "$SHORT_ID"
+  - name: "$hy2_name"
+    type: hysteria2
+    server: $ip
+    port: $HY2_PORT
+    password: "$HY2_PASS"
+    sni: $hy2_sni
+    skip-cert-verify: $hy2_skip_verify
+$hy2_fp_line
+    alpn:
+      - h3
+proxy-groups:
+  - name: "自动选择"
+    type: url-test
+    proxies:
+      - "$reality_name"
+      - "$hy2_name"
+    url: "https://www.gstatic.com/generate_204"
+    interval: 300
+    tolerance: 50
+  - name: "手动选择"
+    type: select
+    proxies:
+      - "$reality_name"
+      - "$hy2_name"
+      - "自动选择"
+  - name: "PROXY"
+    type: select
+    proxies:
+      - "自动选择"
+      - "手动选择"
+      - "$reality_name"
+      - "$hy2_name"
+rules:
+  - GEOIP,LAN,DIRECT,no-resolve
+  - GEOIP,CN,DIRECT
+  - MATCH,PROXY
+EOF
+  # 通用订阅：两条链接各一行，整体 base64（Surge/SFA/v2ray 系通用格式）
+  printf '%s\n%s\n' "$reality_link" "$hy2_link" | base64 -w0 > "$SB_DIR/subscription.txt"
+  echo >> "$SB_DIR/subscription.txt"
+  chmod 600 "$SB_DIR/links.txt" "$SB_DIR/mihomo.yaml" "$SB_DIR/subscription.txt"
+}
+
+# 显示节点链接与复合链接文件路径（菜单 9 / 安装完成 / 改配置后）
+show_links() {
+  if [[ ! -f "$SB_DIR/links.txt" ]]; then red "未安装"; return 1; fi
+  cat "$SB_DIR/links.txt"
+  echo
+  green "复合链接文件（只生成本地文件，不开 HTTP 订阅服务）："
+  echo "  Mihomo/Clash 配置: $SB_DIR/mihomo.yaml（Clash Mi 导入此文件）"
+  echo "  通用订阅(base64):  $SB_DIR/subscription.txt（内容如下，Surge/SFA 按订阅导入）"
+  cat "$SB_DIR/subscription.txt" 2>/dev/null || true
 }
 
 restart_and_show() {
@@ -444,7 +559,7 @@ do_change_config() {
     restore_state; restart_and_show || true
     return 1
   fi
-  green "新节点链接："; cat "$SB_DIR/links.txt"
+  green "新节点链接与复合链接："; show_links
 }
 
 # 4. 更改端口
@@ -485,7 +600,7 @@ do_change_ports() {
     restore_state; restart_and_show || true
     return 1
   fi
-  green "新节点链接："; cat "$SB_DIR/links.txt"
+  green "新节点链接与复合链接："; show_links
 }
 
 # 5. 查看解锁情况（本机出口 + WARP 是否开启）
@@ -546,6 +661,134 @@ do_update_core() {
   rm -f "$SB_BIN.bak"
 }
 
+# 12. Acme 域名证书（Let's Encrypt，给 Hy2 用正式证书替代自签）
+# 选 acme.sh 而不是 sing-box 自带 ACME：自带 ACME 的 TLS-ALPN 验证要占
+# 443，会和 Reality 冲突，证书还存在内部数据目录不便管理；acme.sh 用
+# HTTP-01 standalone（临时占 80），证书落成独立文件，cron 自动续期，
+# 续期后自动重启 sing-box。acme.sh 固定版本 + SHA256 校验后才运行。
+install_acmesh() {
+  [[ -x /root/.acme.sh/acme.sh ]] && return 0
+  green "安装 acme.sh v${ACME_VERSION}（校验 SHA256）..."
+  DEBIAN_FRONTEND=noninteractive apt-get install -y -qq socat >/dev/null
+  local tmp; tmp="$(mktemp -d)"
+  curl -fsSL --retry 3 -o "$tmp/acme.tar.gz" \
+    "https://github.com/acmesh-official/acme.sh/archive/refs/tags/${ACME_VERSION}.tar.gz"
+  echo "${ACME_SHA256}  $tmp/acme.tar.gz" | sha256sum -c - >/dev/null \
+    || { red "acme.sh SHA256 校验失败，已中止"; rm -rf "$tmp"; return 1; }
+  tar xzf "$tmp/acme.tar.gz" -C "$tmp"
+  (cd "$tmp/acme.sh-${ACME_VERSION}" && ./acme.sh --install --home /root/.acme.sh >/dev/null)
+  rm -rf "$tmp"
+  [[ -x /root/.acme.sh/acme.sh ]] || { red "acme.sh 安装失败"; return 1; }
+}
+
+do_acme() {
+  require_installed || return
+  # shellcheck disable=SC1091
+  source "$SB_DIR/state.env"
+  if [[ -n "${CERT_DOMAIN:-}" ]]; then echo "当前 Hy2 证书：Acme 域名证书 ($CERT_DOMAIN)"; else echo "当前 Hy2 证书：自签证书"; fi
+  echo "1：申请 Let's Encrypt 证书并切换 Hy2 使用（需域名已解析到本机、80 端口空闲）"
+  echo "2：查看证书状态"
+  echo "3：切回自签证书"
+  echo "0：返回"
+  local choice; read -r -p "请选择【0-3】：" choice
+  case "$choice" in
+    1)
+      local domain email
+      ask "域名（须已解析到本机公网 IP）" "${CERT_DOMAIN:-}" domain
+      ask "邮箱（Let's Encrypt 通知用，可留空）" "" email
+      valid_sni "$domain" || { red "域名格式不对，未做任何改动"; return 1; }
+      # 先校验解析再申请：解析不对就明确报错退出，不动现有配置
+      local pub_ip resolved
+      pub_ip="$(curl -fsSL -4 --max-time 10 https://api.ipify.org || true)"
+      resolved="$(getent ahostsv4 "$domain" 2>/dev/null | awk '{print $1}' | sort -u | tr '\n' ' ')"
+      if [[ -z "$resolved" ]]; then
+        red "域名 $domain 没有解析到任何 IPv4 地址。先在 DNS 里加 A 记录指向本机公网 IP ${pub_ip:-未知}，等生效后再来。未做任何改动"
+        return 1
+      fi
+      if [[ -n "$pub_ip" && " $resolved " != *" $pub_ip "* ]]; then
+        red "域名 $domain 解析到：$resolved，但本机公网 IP 是 $pub_ip，不一致，申请必失败。先改 DNS A 记录，未做任何改动"
+        return 1
+      fi
+      green "解析校验通过：$domain -> $resolved"
+      if command -v ss >/dev/null && ss -tln 2>/dev/null | grep -qE '[:.]80[[:space:]]'; then
+        red "TCP 80 端口已被占用，HTTP-01 验证需要临时用 80。先停掉占用 80 的服务再申请，未做任何改动"
+        return 1
+      fi
+      yellow "提醒：甲骨文安全组还要放行 TCP 80（申请和自动续期都要用）。"
+      install_acmesh || return 1
+      local acme=/root/.acme.sh/acme.sh
+      [[ -n "$email" ]] && "$acme" --register-account -m "$email" --server letsencrypt >/dev/null 2>&1 || true
+      green "申请证书中（standalone HTTP-01）..."
+      if ! "$acme" --issue --standalone -d "$domain" --keylength ec-256 --server letsencrypt; then
+        red "证书申请失败，现有节点配置未改动。常见原因：80 未在安全组放行、解析刚改还没生效"
+        return 1
+      fi
+      # 证书装到 SB_DIR，续期时 acme.sh 自动重装并重启 sing-box
+      if ! "$acme" --install-cert --ecc -d "$domain" \
+          --key-file "$SB_DIR/acme.key" --fullchain-file "$SB_DIR/acme.crt" \
+          --reloadcmd "systemctl restart sing-box"; then
+        red "证书安装失败，现有节点配置未改动"; return 1
+      fi
+      chown "$SB_USER:$SB_USER" "$SB_DIR/acme.crt" "$SB_DIR/acme.key"
+      chmod 600 "$SB_DIR/acme.crt" "$SB_DIR/acme.key"
+      backup_state
+      local tmp; tmp="$(mktemp)"
+      jq --arg d "$domain" --arg crt "$SB_DIR/acme.crt" --arg key "$SB_DIR/acme.key" '
+        (.inbounds[] | select(.tag=="hy2-in") | .tls.server_name) = $d
+        | (.inbounds[] | select(.tag=="hy2-in") | .tls.certificate_path) = $crt
+        | (.inbounds[] | select(.tag=="hy2-in") | .tls.key_path) = $key
+      ' "$SB_DIR/config.json" > "$tmp"
+      if ! commit_config "$tmp"; then
+        red "切换证书后配置校验失败，已保留原配置"; return 1
+      fi
+      if grep -q '^CERT_DOMAIN=' "$SB_DIR/state.env"; then
+        sed -i "s/^CERT_DOMAIN=.*/CERT_DOMAIN=$domain/" "$SB_DIR/state.env"
+      else
+        echo "CERT_DOMAIN=$domain" >> "$SB_DIR/state.env"
+      fi
+      chmod 600 "$SB_DIR/state.env"
+      write_links
+      if ! restart_and_show; then
+        red "新证书启动失败，正在恢复旧配置..."
+        restore_state; restart_and_show || true
+        return 1
+      fi
+      green "已切换为 Acme 域名证书，自动续期已开启（acme.sh cron，续期后自动重启）"
+      green "新节点链接与复合链接（Hy2 已改域名 SNI，重新导入客户端）："; show_links
+      ;;
+    2)
+      if [[ -n "${CERT_DOMAIN:-}" && -f "$SB_DIR/acme.crt" ]]; then
+        openssl x509 -in "$SB_DIR/acme.crt" -noout -subject -issuer -enddate
+        [[ -x /root/.acme.sh/acme.sh ]] && /root/.acme.sh/acme.sh --list || true
+      else
+        yellow "当前是自签证书，没有 Acme 证书"
+      fi
+      ;;
+    3)
+      [[ -n "${CERT_DOMAIN:-}" ]] || { yellow "当前已经是自签证书"; return 0; }
+      backup_state
+      local tmp; tmp="$(mktemp)"
+      jq --arg crt "$SB_DIR/hy2.crt" --arg key "$SB_DIR/hy2.key" '
+        (.inbounds[] | select(.tag=="hy2-in") | .tls.certificate_path) = $crt
+        | (.inbounds[] | select(.tag=="hy2-in") | .tls.key_path) = $key
+        | (.inbounds[] | select(.tag=="hy2-in") | .tls) |= del(.server_name)
+      ' "$SB_DIR/config.json" > "$tmp"
+      commit_config "$tmp" || return 1
+      sed -i '/^CERT_DOMAIN=/d' "$SB_DIR/state.env"
+      chmod 600 "$SB_DIR/state.env"
+      CERT_DOMAIN=""
+      write_links
+      if ! restart_and_show; then
+        red "切回自签启动失败，正在恢复..."
+        restore_state; restart_and_show || true
+        return 1
+      fi
+      green "已切回自签证书，重新导入链接："; show_links
+      ;;
+    *) return 0 ;;
+  esac
+}
+
 do_install() {
   install_deps
   download_singbox
@@ -554,7 +797,7 @@ do_install() {
   setup_service
   setup_firewall
   setup_bbr
-  green "安装完成。查看链接: cat $SB_DIR/links.txt"
+  green "安装完成。查看链接: bash $0 links（或菜单 9）；复合链接: $SB_DIR/mihomo.yaml、$SB_DIR/subscription.txt"
 }
 
 do_uninstall() {
@@ -605,12 +848,13 @@ main_menu() {
     echo " 6. 关闭/重启 Sing-box"
     echo " 7. 更新 sb-just 脚本"
     echo " 8. 更新 Sing-box 内核（最新正式版，校验哈希）"
-    echo " 9. 查看节点链接"
+    echo " 9. 查看节点链接与复合链接"
     echo "10. 查看 Sing-box 运行日志"
     echo "11. 开启 BBR+FQ 加速"
+    echo "12. Acme 域名证书 【Let's Encrypt 申请/续期/切回自签】"
     echo " 0. 退出脚本"
     local choice
-    read -r -p "请输入数字【0-11】：" choice
+    read -r -p "请输入数字【0-12】：" choice
     case "$choice" in
       1) run_menu_action do_install ;;
       2) run_menu_action do_uninstall ;;
@@ -625,9 +869,10 @@ main_menu() {
         ;;
       7) run_menu_action do_update_script ;;
       8) run_menu_action do_update_core ;;
-      9) cat "$SB_DIR/links.txt" 2>/dev/null || red "未安装" ;;
+      9) show_links || true ;;
       10) journalctl -u sing-box -n 50 --no-pager || true ;;
       11) run_menu_action setup_bbr ;;
+      12) run_menu_action do_acme ;;
       0) exit 0 ;;
       *) red "无效选择" ;;
     esac
@@ -638,7 +883,7 @@ case "${1:-menu}" in
   install)   do_install ;;
   uninstall) do_uninstall ;;
   status)    do_status ;;
-  links)     cat "$SB_DIR/links.txt" ;;
+  links)     show_links ;;
   restart)   restart_and_show ;;
   menu)      main_menu ;;
   *) echo "用法: $0 [install|uninstall|status|links|restart|menu]"; exit 1 ;;

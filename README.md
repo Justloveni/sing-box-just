@@ -20,7 +20,7 @@
 
 ```bash
 bash sb-just.sh            # 原版式数字菜单（1安装 2卸载 3变更配置 4改端口 5解锁情况
-                           #  6关闭/重启 7更新脚本 8更新内核 9节点链接 10日志 11 BBR）
+                           #  6关闭/重启 7更新脚本 8更新内核 9节点/复合链接 10日志 11 BBR 12 Acme证书）
 bash sb-just.sh install    # 直接安装
 bash sb-just.sh status     # 状态
 bash sb-just.sh links      # 查看节点链接
@@ -28,13 +28,45 @@ bash sb-just.sh restart    # 重启
 bash sb-just.sh uninstall  # 卸载
 ```
 
-菜单只保留安全子集：原版的 Telegram 推送、GitLab/本地订阅、Argo、CDN 优选、Acme、WARP-plus 等不做。
+菜单只保留安全子集：原版的 Telegram 推送、GitLab/本地 HTTP 订阅、Argo、CDN 优选、WARP-plus 等不做（Acme 已以加固方式加入，见下）。菜单里改配置/改端口/开关 WARP 时，新配置先校验通过才替换旧配置（校验失败保留旧配置），并恢复配置文件属主；更新内核时先备份旧内核，新内核校验现有配置失败会自动恢复；菜单里某个操作失败只返回菜单，不会退出脚本。
 
 安装时可改 Reality 端口（默认 443）、Hy2 端口（默认随机）、Reality 借用 SNI（默认 www.microsoft.com，建议实测选延迟低的大站），并可选开启 WARP 流媒体解锁分流（默认关；开启后 Netflix/Disney+/Hulu/Max/Prime Video/Spotify/OpenAI 域名走 WARP 出口，其余直连；WARP 账号由脚本调 Cloudflare 接口现场注册，注册失败直接报错，不套用共用密钥）。
 
 ## 注意
 
 - 甲骨文云等云厂商还要在控制台安全组/NSG 放行对应端口（Reality TCP、Hy2 UDP）；SSH 建议只放行自己的 IP 并用密钥登录。
-- 节点链接在 `/etc/s-box/links.txt`，不要外发、不要喂给订阅转换服务。
+- 节点链接与复合链接在 `/etc/s-box/`（links.txt / mihomo.yaml / subscription.txt），不要外发、不要喂给订阅转换服务。
 - 升级 sing-box：改脚本里 `SB_VERSION` 和 `SB_SHA256`（从官方 release 的资产 digest 取），重新运行 install 会覆盖二进制并重新生成配置（节点凭据会变）；只想换二进制就手动替换 `/usr/local/bin/sing-box` 后 restart。
 - BBR 用系统 sysctl 开启，内核不支持会自动跳过。
+
+## 复合链接（菜单 9 查看）
+
+安装/改配置/改端口后自动生成到 `/etc/s-box/`（权限 600，含凭据不要外发）：
+
+| 文件 | 用途 |
+|---|---|
+| `links.txt` | 两条单链接 vless:// / hysteria2:// |
+| `mihomo.yaml` | Mihomo/Clash 完整配置（两节点+自动选择/手动选择组+国内直连其余代理） |
+| `subscription.txt` | 通用订阅内容（两条链接 base64 编码） |
+
+不开 HTTP 订阅服务。需要订阅 URL 自己把 `subscription.txt` 放到可信 HTTPS 托管处，不要明文 HTTP、不要喂第三方订阅转换。
+
+导入方法：
+- **Clash Mi**：把 `mihomo.yaml` 传到手机，Clash Mi 里从文件导入配置，选「自动选择」或「手动选择」。
+- **Surge**：用 `subscription.txt` 的 base64 内容按外部订阅/节点导入（或逐条粘贴 links.txt 的链接）；Surge 对 Reality/Hy2 支持以其版本为准。
+- **SFA（sing-box 客户端）**：逐条导入 links.txt 链接，或把 subscription.txt 内容作为订阅导入。
+
+## Acme 域名证书（菜单 12）
+
+给 Hysteria2 用 Let's Encrypt 正式证书替代自签。选 acme.sh（固定版本+SHA256 校验）而不是 sing-box 自带 ACME：自带 ACME 的 TLS-ALPN 验证要占 443，会和 Reality 冲突；acme.sh 用 HTTP-01 standalone 临时占 80，证书落成独立文件 `/etc/s-box/acme.crt`、`/etc/s-box/acme.key`（600），cron 自动续期、续期后自动重启 sing-box。
+
+前提：域名 A 记录已解析到本机公网 IP（脚本申请前先校验解析，不对直接报错退出、不动配置），TCP 80 空闲且云安全组放行 80。申请成功后 Hy2 链接自动改域名 SNI、正式校验，重新导入客户端即可；菜单 12-3 可切回自签。
+
+## BBR 加速（菜单 11，安装时自动开）
+
+写 `/etc/sysctl.d/99-sb-just.conf` 开 `fq + bbr` 并设开机加载 tcp_bbr 模块；内核不支持时自动跳过不报错。
+
+## 与原版功能对照
+
+已有：安装/卸载、变更配置（SNI/UUID密码/WARP开关）、改端口、解锁情况、重启、更新脚本、更新内核、节点链接+复合链接、日志、BBR+FQ、Acme 域名证书、WARP 流媒体分流。
+没做：Argo 隧道、Telegram 推送、GitLab/本地 HTTP 订阅、CDN 优选、WARP-plus、多协议全家桶——都是审计里确认的高风险或与精简定位冲突的功能，需要时单独评估再加。
