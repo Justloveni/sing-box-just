@@ -34,8 +34,8 @@ INFO_CACHE="${SB_JUST_INFO_CACHE:-$SB_DIR/.menu-info}"
 if [[ -t 1 ]]; then
   C_RED=$'\033[31m\033[01m'; C_GREEN=$'\033[32m\033[01m'; C_YELLOW=$'\033[33m\033[01m'
   C_BLUE=$'\033[36m\033[01m'; C_BBLUE=$'\033[34m\033[01m'; C_WHITE=$'\033[37m\033[01m'
-  # 标题醒目色：亮绿加粗；快捷方式行亮青加粗，与标题区分
-  C_TITLE=$'\033[92m\033[01m'; C_SUBTITLE=$'\033[96m\033[01m'
+  # 标题醒目色：亮品红加粗，与绿色选项明显区分；快捷方式行亮青加粗
+  C_TITLE=$'\033[95m\033[01m'; C_SUBTITLE=$'\033[96m\033[01m'
   C_PLAIN=$'\033[0m'
 else
   C_RED=""; C_GREEN=""; C_YELLOW=""; C_BLUE=""; C_BBLUE=""; C_WHITE=""; C_TITLE=""; C_SUBTITLE=""; C_PLAIN=""
